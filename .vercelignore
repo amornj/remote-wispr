@@ -1,0 +1,7 @@
+gateway/
+scripts/
+tests/
+.runtime/
+.env.gateway*
+*.log
+README.md

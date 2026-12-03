@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vercel/
+.env*
+!.env.example
+!.env.gateway.example
+.runtime/
+*.log
+__pycache__/
+*.tsbuildinfo
