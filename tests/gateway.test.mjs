@@ -4,6 +4,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { WebSocket } from "ws";
 import { createGateway } from "../gateway/server.mjs";
+import { normalizePairingKey } from "../src/pairing-key.mjs";
 const token = "test-key-that-is-long-enough-and-private";
 const origin = "http://127.0.0.1:5173";
 async function fixture(t) {
@@ -85,6 +86,21 @@ test("rejects a wrong pairing key without touching the worker", async (t) => {
     socket = await f.client("incorrect");
   const [code] = await once(socket, "close");
   assert.equal(code, 4401);
+  assert.deepEqual(f.operations, []);
+});
+test("formatted clipboard input authenticates after client normalization", async (t) => {
+  const f = await fixture(t);
+  for (const input of [
+    `GATEWAY_TOKEN=${token}`,
+    `“${token}”`,
+    `GATEWAY_TOKEN='${token}'`,
+  ]) {
+    const socket = await f.client(normalizePairingKey(input));
+    socket.json({ type: "status" });
+    assert.equal((await socket.next("status")).ready, true);
+    socket.close();
+    await once(socket, "close");
+  }
   assert.deepEqual(f.operations, []);
 });
 test("rejects unknown origins before upgrading", async (t) => {

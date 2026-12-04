@@ -23,6 +23,7 @@ import {
   PlugZap,
 } from "lucide-react";
 import { captureAudio, type Microphone } from "./audio";
+import { normalizePairingKey } from "./pairing-key.mjs";
 
 type Language = "th" | "en";
 type Action = "transcribe" | "translate";
@@ -143,12 +144,10 @@ export default function App() {
     changeStatus("disconnected");
   };
   function connect(address = endpoint, pairingKey = key) {
-    if (!pairingKey.trim()) {
-      showError("Enter the pairing key from your PC to connect.");
-      return;
-    }
     let url: string;
+    let normalizedKey: string;
     try {
+      normalizedKey = normalizePairingKey(pairingKey);
       url = endpointUrl(address);
     } catch (e) {
       showError((e as Error).message || "Enter a valid Tailscale address.");
@@ -159,7 +158,6 @@ export default function App() {
     changeStatus("connecting");
     try {
       localStorage.setItem("wispr.endpoint", address.trim());
-      sessionStorage.setItem("wispr.key", pairingKey.trim());
     } catch {
       /* Storage may be disabled. */
     }
@@ -174,7 +172,7 @@ export default function App() {
       }
     }, 12000);
     socket.onopen = () =>
-      socket.send(JSON.stringify({ type: "auth", key: pairingKey.trim() }));
+      socket.send(JSON.stringify({ type: "auth", key: normalizedKey }));
     socket.onmessage = ({ data }) => {
       if (ws.current !== socket) return;
       let message;
@@ -191,6 +189,12 @@ export default function App() {
         setTranslationReady(!!message.translationReady);
         if (message.ready) {
           if (state.current === "connecting") {
+            setKey(normalizedKey);
+            try {
+              sessionStorage.setItem("wispr.key", normalizedKey);
+            } catch {
+              /* Pairing also works when session storage is disabled. */
+            }
             changeStatus("ready");
             setSettings(false);
             setError("");
@@ -257,11 +261,16 @@ export default function App() {
       ws.current = null;
       const previous = state.current;
       changeStatus("disconnected");
-      if (code === 4401)
+      if (code === 4401) {
+        try {
+          sessionStorage.removeItem("wispr.key");
+        } catch {
+          /* Storage may be disabled. */
+        }
         showError(
-          "Pairing key rejected. Check the key in your PC connection settings.",
+          "Pairing key rejected. Copy GATEWAY_TOKEN from this PC’s .env.gateway file again. If you changed that file, restart the gateway.",
         );
-      else if (["recording", "processing", "starting"].includes(previous))
+      } else if (["recording", "processing", "starting"].includes(previous))
         showError(
           "Connection interrupted. Your recording stopped. Reconnect and record again.",
         );
@@ -985,12 +994,30 @@ export default function App() {
                   type="password"
                   placeholder="Paste the key from your PC"
                   autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={key}
                   onChange={(event) => setKey(event.target.value)}
+                  onPaste={(event) => {
+                    event.preventDefault();
+                    try {
+                      setKey(
+                        normalizePairingKey(
+                          event.clipboardData.getData("text"),
+                        ),
+                      );
+                      setError("");
+                    } catch (e) {
+                      showError((e as Error).message);
+                    }
+                  }}
                   required
                 />
                 <p className="input-help">
-                  Stored for this browser tab’s session. Never sent to Vercel.
+                  Paste the key value or the GATEWAY_TOKEN= line from
+                  .env.gateway. Generated keys contain 43 characters. Saved in
+                  this tab after a successful connection.
                 </p>
                 {error && (
                   <p className="modal-error" role="alert">

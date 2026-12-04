@@ -26,7 +26,7 @@ npm run gateway
 
 Wait for `Ready: Thai + English speech on CUDA, translation fully offloaded to Vulkan.` The gateway binds only to `127.0.0.1:8787`. Its Chinda server uses a separate loopback port, `18396`, leaving Advance's `18395` configuration intact. Quit the Advance desktop app before running this companion to avoid loading duplicate GPU models. The gateway starts its own worker and reuses the files, not the desktop app's private process.
 
-The setup command generates a random key in the ignored **.env.gateway** file. Copy its `GATEWAY_TOKEN` value into the webapp's Connection dialog. Do not commit that file or put the key in a Vercel environment variable. To revoke paired devices, change the key and restart the gateway.
+The setup command generates a random 43-character key in the ignored **.env.gateway** file. Copy its `GATEWAY_TOKEN` value into the webapp's Connection dialog. Pasting the whole `GATEWAY_TOKEN=...` line or a quoted value also works; the app removes that formatting and preserves letter case. iOS capitalization, autocorrection, and spellchecking are disabled for the pairing field. Only successfully authenticated keys are kept in tab session storage. Do not commit that file or put the key in a Vercel environment variable. To revoke paired devices, change the key and restart the gateway.
 
 For a hidden background process:
 
