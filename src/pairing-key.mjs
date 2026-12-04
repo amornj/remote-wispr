@@ -24,11 +24,10 @@ export function normalizePairingKey(input) {
   // Generated keys cannot contain whitespace. Recover a key wrapped by a
   // mobile clipboard without rewriting custom credentials with interior spaces.
   const compact = value.replace(/\s/g, "");
-  if (/^\d{6}$/.test(compact)) return compact;
   if (/^[A-Za-z0-9_-]{43}$/.test(compact)) value = compact;
   if (!value)
     throw new Error(
-      "Enter the 6-digit pairing code from your PC, or paste your gateway key.",
+      "Paste the GATEWAY_TOKEN value from your PC's .env.gateway file.",
     );
   if (/^[A-Z_][A-Z0-9_]*\s*=/.test(value) || /[\r\n]/.test(value)) {
     throw new Error(
@@ -36,9 +35,7 @@ export function normalizePairingKey(input) {
     );
   }
   if (value.length < 24 || value.length > 256) {
-    throw new Error(
-      "Enter the complete 6-digit code, or paste the 43-character gateway key from .env.gateway.",
-    );
+    throw new Error("Paste the complete gateway token from .env.gateway.");
   }
   return value;
 }

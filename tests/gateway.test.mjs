@@ -63,7 +63,7 @@ async function fixture(t) {
     socket.json = (value) => socket.send(JSON.stringify(value));
     await once(socket, "open");
     socket.json({ type: "auth", key });
-    if (key === token) await socket.next("hello");
+    if (key === token) socket.hello = await socket.next("hello");
     return socket;
   }
   return { client, operations, address, speech, translator };
@@ -103,7 +103,7 @@ test("formatted clipboard input authenticates after client normalization", async
   }
   assert.deepEqual(f.operations, []);
 });
-test("local code generation pairs one device and the device session reconnects", async (t) => {
+test("token login remembers a device without numeric codes or gateway administration access", async (t) => {
   const f = await fixture(t);
   const url = f.address.replace("ws:", "http:").replace("/ws", "/pairing-code");
   const forbidden = await fetch(url, { method: "POST" });
@@ -115,19 +115,18 @@ test("local code generation pairs one device and the device session reconnects",
   });
   assert.equal(browser.status, 404);
   await browser.text();
-  const response = await fetch(url, {
+  const removed = await fetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
-  assert.equal(response.status, 200);
-  const { code, expiresInSeconds } = await response.json();
-  assert.equal(expiresInSeconds, 86400);
-  const device = await f.client(code);
-  const hello = await device.next("hello");
+  assert.equal(removed.status, 404);
+  await removed.text();
+  const device = await f.client();
+  const hello = device.hello;
   assert.ok(hello.ready && typeof hello.sessionKey === "string");
   device.close();
   await once(device, "close");
-  const repeated = await f.client(code);
+  const repeated = await f.client("123456");
   assert.equal((await once(repeated, "close"))[0], 4401);
   const resumed = await f.client(hello.sessionKey);
   assert.equal((await resumed.next("hello")).ready, true);

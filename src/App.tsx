@@ -1,29 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
-  Mic,
-  Square,
-  Copy,
   Check,
-  Download,
-  Settings2,
-  Monitor,
-  ShieldCheck,
-  Radio,
-  X,
-  ChevronDown,
-  Languages,
-  FileText,
-  Headphones,
-  ExternalLink,
-  RotateCcw,
+  Copy,
   LoaderCircle,
-  CircleHelp,
-  Power,
-  PlugZap,
+  Mic,
+  Settings2,
+  Square,
+  Trash2,
+  X,
 } from "lucide-react";
 import { captureAudio, type Microphone } from "./audio";
 import { normalizePairingKey } from "./pairing-key.mjs";
+import {
+  loadConnection,
+  saveConnection,
+  forgetConnection,
+  type SavedConnection,
+} from "./connection.mjs";
+import { prepareAutoCopy, type AutoCopy } from "./clipboard.mjs";
+import { createHoldToTalk, type HoldToTalk } from "./shortcuts.mjs";
 
 type Language = "th" | "en";
 type Action = "transcribe" | "translate";
@@ -40,17 +36,18 @@ type Result = {
   language: Language;
   translationError?: string;
 };
-const names = { th: "Thai", en: "English" };
-const time = (seconds: number) =>
-  `${Math.floor(seconds / 60)
-    .toString()
-    .padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
-
-function readStorage(store: Storage, key: string) {
+function storage(kind: "localStorage" | "sessionStorage") {
   try {
-    return store.getItem(key) || "";
+    return window[kind];
   } catch {
-    return "";
+    return undefined;
+  }
+}
+function readPreference(key: string, fallback: string) {
+  try {
+    return storage("localStorage")?.getItem(key) || fallback;
+  } catch {
+    return fallback;
   }
 }
 function endpointUrl(value: string) {
@@ -65,115 +62,156 @@ function endpointUrl(value: string) {
       (!url.hostname.endsWith(".ts.net") ||
         !["https:", "wss:"].includes(url.protocol)))
   )
-    throw new Error(
-      "Use your Tailscale HTTPS address, such as https://your-pc.your-tailnet.ts.net.",
-    );
+    throw new Error("Use your PC's Tailscale HTTPS address.");
   if (local && !["http:", "https:", "ws:", "wss:"].includes(url.protocol))
     throw new Error("Use an HTTP or WebSocket address.");
   url.protocol = ["https:", "wss:"].includes(url.protocol) ? "wss:" : "ws:";
   url.pathname = "/ws";
   return url.toString();
 }
+const clock = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 export default function App() {
-  const [language, setLanguage] = useState<Language>("th");
-  const [action, setAction] = useState<Action>("transcribe");
+  const [initial] = useState(() =>
+    loadConnection(
+      storage("localStorage"),
+      storage("sessionStorage"),
+      import.meta.env.VITE_GATEWAY_URL || "",
+    ),
+  );
+  const [endpoint, setEndpoint] = useState(initial.endpoint);
+  const [token, setToken] = useState("");
+  const [language, setLanguage] = useState<Language>(() =>
+    readPreference("wispr.language", "th") === "en" ? "en" : "th",
+  );
+  const [action, setAction] = useState<Action>(() =>
+    readPreference("wispr.action", "transcribe") === "translate"
+      ? "translate"
+      : "transcribe",
+  );
   const [status, setStatus] = useState<Status>("disconnected");
-  const [endpoint, setEndpoint] = useState(
-    () =>
-      readStorage(localStorage, "wispr.endpoint") ||
-      import.meta.env.VITE_GATEWAY_URL ||
-      "",
-  );
-  const [key, setKey] = useState(() =>
-    readStorage(sessionStorage, "wispr.key"),
-  );
   const [settings, setSettings] = useState(false);
-  const [guide, setGuide] = useState(false);
   const [error, setError] = useState("");
-  const [gpu, setGpu] = useState("");
-  const [translationReady, setTranslationReady] = useState(false);
   const [partial, setPartial] = useState("");
   const [result, setResult] = useState<Result | null>(null);
-  const [resultTab, setResultTab] = useState<"output" | "original">("output");
+  const [original, setOriginal] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
   const [stage, setStage] = useState("");
-  const [copied, setCopied] = useState(false);
-  const [sessions, setSessions] = useState(0);
+  const [copyState, setCopyState] = useState<
+    "idle" | "copying" | "copied" | "manual"
+  >("idle");
   const [announcement, setAnnouncement] = useState("");
+  const [remembered, setRemembered] = useState(!!initial.credential);
+  const [translationReady, setTranslationReady] = useState(false);
+  const saved = useRef<SavedConnection>(initial);
   const ws = useRef<WebSocket | null>(null);
   const microphone = useRef<Microphone | null>(null);
   const state = useRef<Status>("disconnected");
-  const started = useRef<{
-    resolve: () => void;
-    reject: (e: Error) => void;
-  } | null>(null);
   const mounted = useRef(true);
   const currentRun = useRef(0);
   const lastLevel = useRef(0);
   const finishing = useRef(false);
+  const started = useRef<{ resolve(): void; reject(e: Error): void } | null>(
+    null,
+  );
+  const retry = useRef<number | undefined>(undefined);
+  const retryCount = useRef(0);
+  const autoCopy = useRef<AutoCopy | null>(null);
+  const holdToTalk = useRef<HoldToTalk | null>(null);
+  const stopOnStart = useRef(false);
+  const actions = useRef({
+    record: (_language?: Language) => Promise.resolve(),
+    stop: () => Promise.resolve(),
+    cancel: (_message?: string) => {},
+  });
   const busy = ["starting", "recording", "processing"].includes(status);
   const connected = !["disconnected", "connecting"].includes(status);
   const output = result
-    ? resultTab === "original"
+    ? original
       ? result.text
       : result.translation || result.text
     : partial;
 
-  const changeStatus = (value: Status) => {
+  function changeStatus(value: Status) {
     state.current = value;
     if (mounted.current) setStatus(value);
-  };
-  const releaseMic = () => {
-    microphone.current?.abort();
-    microphone.current = null;
-    setLevel(0);
-  };
-  const showError = (message: string) => {
+  }
+  function showError(message: string) {
     setError(message);
     setAnnouncement(message);
-  };
-  const disconnect = () => {
+  }
+  function releaseMic() {
+    microphone.current?.abort();
+    microphone.current = null;
+    holdToTalk.current?.reset();
+    stopOnStart.current = false;
+    setLevel(0);
+  }
+  function cancelCopy() {
+    autoCopy.current?.cancel();
+    autoCopy.current = null;
+  }
+  function disconnect() {
+    window.clearTimeout(retry.current);
     currentRun.current++;
     releaseMic();
-    ws.current?.close();
+    cancelCopy();
+    const socket = ws.current;
     ws.current = null;
+    socket?.close();
     started.current?.reject(new Error("Connection closed."));
     started.current = null;
     changeStatus("disconnected");
-  };
-  function connect(address = endpoint, pairingKey = key) {
-    let url: string;
-    let normalizedKey: string;
+  }
+  function reconnectLater() {
+    window.clearTimeout(retry.current);
+    if (!mounted.current || !saved.current.credential || document.hidden)
+      return;
+    const delay = Math.min(15000, 1000 * 2 ** retryCount.current++);
+    retry.current = window.setTimeout(() => {
+      if (state.current === "disconnected")
+        connect(saved.current.endpoint, saved.current.credential);
+    }, delay);
+  }
+  function connect(
+    address = endpoint,
+    credential = token || saved.current.credential,
+  ) {
+    let url: string, key: string;
     try {
-      normalizedKey = normalizePairingKey(pairingKey);
+      key = normalizePairingKey(credential);
       url = endpointUrl(address);
     } catch (e) {
-      showError((e as Error).message || "Enter a valid Tailscale address.");
+      showError(
+        (e as Error).message ||
+          "Enter your Tailscale address and gateway token.",
+      );
+      setSettings(true);
       return;
     }
     disconnect();
     setError("");
     changeStatus("connecting");
+    let socket: WebSocket;
     try {
-      localStorage.setItem("wispr.endpoint", address.trim());
+      socket = new WebSocket(url);
     } catch {
-      /* Storage may be disabled. */
+      changeStatus("disconnected");
+      showError("Cannot open the connection. Check the PC address.");
+      reconnectLater();
+      return;
     }
-    const socket = new WebSocket(url);
-    let acceptedKey = normalizedKey;
     ws.current = socket;
+    let polling: number | undefined;
     const timeout = window.setTimeout(() => {
       if (ws.current === socket && state.current === "connecting") {
-        showError(
-          "Cannot reach your PC. Turn on Tailscale on both devices and check the gateway.",
-        );
+        showError("Cannot reach your PC. Check Tailscale and the gateway.");
         socket.close();
       }
     }, 12000);
-    socket.onopen = () =>
-      socket.send(JSON.stringify({ type: "auth", key: normalizedKey }));
+    socket.onopen = () => socket.send(JSON.stringify({ type: "auth", key }));
     socket.onmessage = ({ data }) => {
       if (ws.current !== socket) return;
       let message;
@@ -185,31 +223,43 @@ export default function App() {
         return;
       }
       if (message.type === "hello" || message.type === "status") {
-        if (message.type === "hello") {
-          if (typeof message.sessionKey === "string")
-            acceptedKey = message.sessionKey;
-          setKey(acceptedKey);
-          try {
-            sessionStorage.setItem("wispr.key", acceptedKey);
-          } catch {
-            /* Pairing also works when session storage is disabled. */
-          }
-        }
         window.clearTimeout(timeout);
-        setGpu(message.gpu || "");
+        if (message.type === "hello") {
+          saved.current = {
+            endpoint: address.trim(),
+            credential:
+              typeof message.sessionKey === "string" ? message.sessionKey : key,
+          };
+          const persisted = saveConnection(
+            storage("localStorage"),
+            storage("sessionStorage"),
+            saved.current,
+          );
+          setRemembered(true);
+          setToken("");
+          retryCount.current = 0;
+          if (!persisted)
+            showError(
+              "Browser storage is unavailable. Enable it to remember this device.",
+            );
+        }
         setTranslationReady(!!message.translationReady);
         if (message.ready) {
+          window.clearInterval(polling);
+          polling = undefined;
           if (state.current === "connecting") {
             changeStatus("ready");
+            setStage("");
             setSettings(false);
-            setError("");
-            setAnnouncement("Your PC is connected. Ready to record.");
+            setAnnouncement("Connected. Ready to record.");
           }
         } else {
-          showError(
-            "Your GPU models are still loading. Reconnect when the gateway says Ready.",
-          );
-          socket.close();
+          setStage("Loading GPU models…");
+          if (!polling)
+            polling = window.setInterval(() => {
+              if (socket.readyState === WebSocket.OPEN)
+                socket.send(JSON.stringify({ type: "status" }));
+            }, 2000);
         }
       } else if (message.type === "started") {
         started.current?.resolve();
@@ -217,33 +267,42 @@ export default function App() {
       } else if (message.type === "partial") setPartial(message.text);
       else if (message.type === "processing") {
         changeStatus("processing");
-        setStage(message.stage);
+        setStage(
+          message.stage === "translating" ? "Translating…" : "Transcribing…",
+        );
       } else if (message.type === "transcript")
         setResult({ text: message.text, language: message.language });
       else if (message.type === "result") {
         setResult(message);
         setPartial("");
-        setResultTab("output");
+        setOriginal(false);
         changeStatus("ready");
         setStage("");
-        if (message.text) setSessions((value) => value + 1);
+        const text = message.translation || message.text;
+        const prepared = autoCopy.current || prepareAutoCopy();
+        autoCopy.current = null;
+        const run = currentRun.current;
+        if (text) {
+          setCopyState("copying");
+          void prepared.finish(text).then((copied) => {
+            if (!mounted.current || currentRun.current !== run) return;
+            setCopyState(copied ? "copied" : "manual");
+            setAnnouncement(copied ? "Text copied." : "Text ready. Tap Copy.");
+          });
+        } else {
+          prepared.cancel();
+          setCopyState("idle");
+          showError("No speech detected. Try again.");
+        }
         if (message.translationError) showError(message.translationError);
-        else if (!message.text)
-          showError(
-            "No speech detected. Move closer to the microphone and try again.",
-          );
-        else
-          setAnnouncement(
-            message.translation
-              ? "Translation is ready."
-              : "Transcript is ready.",
-          );
       } else if (message.type === "cancelled") {
+        cancelCopy();
         changeStatus("ready");
         setStage("");
       } else if (message.type === "error") {
         currentRun.current++;
         releaseMic();
+        cancelCopy();
         started.current?.reject(new Error(message.message));
         started.current = null;
         showError(message.message);
@@ -252,48 +311,49 @@ export default function App() {
     };
     socket.onerror = () => {
       if (ws.current === socket)
-        showError(
-          "Cannot reach your PC. Check Tailscale, your address, and browser network permissions.",
-        );
+        showError("Cannot reach your PC. Check Tailscale and the gateway.");
     };
-    socket.onclose = ({ code, reason }) => {
+    socket.onclose = ({ code }) => {
       window.clearTimeout(timeout);
+      window.clearInterval(polling);
       if (ws.current !== socket) return;
+      const previous = state.current;
       currentRun.current++;
       releaseMic();
+      cancelCopy();
       started.current?.reject(new Error("Connection closed."));
       started.current = null;
       ws.current = null;
-      const previous = state.current;
       changeStatus("disconnected");
       if (code === 4401) {
-        try {
-          sessionStorage.removeItem("wispr.key");
-        } catch {
-          /* Storage may be disabled. */
-        }
+        forgetConnection(storage("localStorage"), storage("sessionStorage"));
+        saved.current = { endpoint: address, credential: "" };
+        setRemembered(false);
+        setSettings(true);
         showError(
-          reason === "Pairing code rejected"
-            ? "That pairing code is invalid, expired, or already used. Generate a new code on your PC and enter its 6 digits."
-            : "Pairing key rejected. Use a fresh 6-digit pairing code from your PC, or copy the gateway key from .env.gateway.",
+          "Gateway token rejected. Paste GATEWAY_TOKEN from .env.gateway once.",
         );
-      } else if (["recording", "processing", "starting"].includes(previous))
-        showError(
-          "Connection interrupted. Your recording stopped. Reconnect and record again.",
-        );
+      } else {
+        if (["recording", "processing", "starting"].includes(previous))
+          showError("Connection interrupted. Please record again.");
+        reconnectLater();
+      }
     };
   }
-  async function record() {
+  async function record(spokenLanguage: Language = language) {
     if (state.current !== "ready" || ws.current?.readyState !== WebSocket.OPEN)
       return;
-    const run = ++currentRun.current;
-    const socket = ws.current;
+    const run = ++currentRun.current,
+      socket = ws.current;
     changeStatus("starting");
+    setLanguage(spokenLanguage);
     setError("");
     setResult(null);
     setPartial("");
     setSeconds(0);
-    setResultTab("output");
+    setOriginal(false);
+    setCopyState("idle");
+    cancelCopy();
     try {
       const mic = await captureAudio(
         (bytes) => {
@@ -302,10 +362,9 @@ export default function App() {
             socket.readyState !== WebSocket.OPEN ||
             socket.bufferedAmount > 320000
           ) {
-            cancel("The connection is too slow. Please record again.");
+            cancel("Connection too slow. Please record again.");
             return;
           }
-          // Audio starts only after the server accepts this recording.
           if (state.current === "recording") socket.send(bytes);
         },
         (value) => {
@@ -314,7 +373,7 @@ export default function App() {
             lastLevel.current = performance.now();
           }
         },
-        () => cancel("Your microphone was interrupted. Please record again."),
+        () => cancel("Microphone interrupted. Please record again."),
       );
       if (run !== currentRun.current) {
         mic.abort();
@@ -322,7 +381,7 @@ export default function App() {
       }
       microphone.current = mic;
       await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
           started.current = null;
           reject(
             new Error(
@@ -332,38 +391,46 @@ export default function App() {
         }, 12000);
         started.current = {
           resolve: () => {
-            window.clearTimeout(timeout);
+            window.clearTimeout(timer);
             resolve();
           },
           reject: (e) => {
-            window.clearTimeout(timeout);
+            window.clearTimeout(timer);
             reject(e);
           },
         };
-        socket.send(JSON.stringify({ type: "start", language, action }));
+        socket.send(
+          JSON.stringify({ type: "start", language: spokenLanguage, action }),
+        );
       });
       if (run !== currentRun.current) return;
       changeStatus("recording");
       setAnnouncement("Recording started.");
+      if (stopOnStart.current) {
+        stopOnStart.current = false;
+        void stop();
+      }
     } catch (e) {
       if (run !== currentRun.current) return;
       releaseMic();
+      cancelCopy();
       if (socket.readyState === WebSocket.OPEN)
         socket.send(JSON.stringify({ type: "cancel" }));
       changeStatus(
         socket.readyState === WebSocket.OPEN ? "ready" : "disconnected",
       );
-      const message =
+      showError(
         (e as Error).name === "NotAllowedError"
-          ? "Microphone permission was denied. Allow microphone access in your browser settings."
-          : (e as Error).message;
-      showError(message);
+          ? "Allow microphone access in browser settings."
+          : (e as Error).message,
+      );
     }
   }
   async function stop() {
     if (state.current !== "recording" || finishing.current) return;
     finishing.current = true;
-    // Keep recording state until the worklet flushes its last audio message.
+    // Start in the tap/key-up handler, before awaiting the worklet flush.
+    if (!autoCopy.current) autoCopy.current = prepareAutoCopy();
     const mic = microphone.current;
     microphone.current = null;
     try {
@@ -377,18 +444,19 @@ export default function App() {
     if (state.current !== "recording") return;
     setLevel(0);
     changeStatus("processing");
-    setStage("transcribing");
+    setStage("Transcribing…");
     ws.current?.send(JSON.stringify({ type: "finish" }));
   }
   function cancel(message = "") {
     if (state.current === "processing") {
       disconnect();
-      connect();
+      connect(saved.current.endpoint, saved.current.credential);
       if (message) showError(message);
       return;
     }
     currentRun.current++;
     releaseMic();
+    cancelCopy();
     started.current?.reject(new Error("Recording cancelled."));
     started.current = null;
     if (ws.current?.readyState === WebSocket.OPEN)
@@ -396,69 +464,111 @@ export default function App() {
     changeStatus(
       ws.current?.readyState === WebSocket.OPEN ? "ready" : "disconnected",
     );
-    if (message) showError(message);
     setPartial("");
+    if (message) showError(message);
   }
+  actions.current = { record, stop, cancel };
   useEffect(() => {
     mounted.current = true;
-    if (endpoint && key) connect();
+    if (saved.current.endpoint && saved.current.credential)
+      connect(saved.current.endpoint, saved.current.credential);
+    const resume = () => {
+      if (
+        !document.hidden &&
+        saved.current.credential &&
+        ["ready", "disconnected"].includes(state.current)
+      )
+        connect(saved.current.endpoint, saved.current.credential);
+      if (document.hidden && ["starting", "recording"].includes(state.current))
+        actions.current.cancel(
+          "Recording stopped. Keep the app open while speaking.",
+        );
+    };
+    const online = () => {
+      if (state.current === "disconnected") resume();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", online);
     return () => {
       mounted.current = false;
+      window.clearTimeout(retry.current);
       currentRun.current++;
       microphone.current?.abort();
-      ws.current?.close();
+      autoCopy.current?.cancel();
+      const socket = ws.current;
       ws.current = null;
+      socket?.close();
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", online);
     };
-    // Only reconnect automatically on mount; editing settings is explicit.
+    // The ref holds the latest authenticated credential.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    try {
+      storage("localStorage")?.setItem("wispr.language", language);
+      storage("localStorage")?.setItem("wispr.action", action);
+    } catch {
+      /* Preferences are optional. */
+    }
+  }, [language, action]);
   useEffect(() => {
     if (status !== "recording") return;
     const start = Date.now();
     const timer = window.setInterval(() => {
       const elapsed = Math.floor((Date.now() - start) / 1000);
       setSeconds(elapsed);
-      if (elapsed >= 119) void stop();
+      if (elapsed >= 119) void actions.current.stop();
     }, 200);
     return () => window.clearInterval(timer);
   }, [status]);
   useEffect(() => {
-    const hidden = () => {
-      if (document.hidden && ["starting", "recording"].includes(state.current))
-        cancel(
-          "Recording stopped because the app went into the background. Keep this page open while speaking.",
-        );
+    if (settings) return;
+    const controller = createHoldToTalk({
+      getStatus: () => state.current,
+      start: (spoken) => {
+        stopOnStart.current = false;
+        void actions.current.record(spoken);
+      },
+      release: () => {
+        if (state.current === "starting") {
+          stopOnStart.current = true;
+          autoCopy.current = prepareAutoCopy();
+        } else if (state.current === "recording") void actions.current.stop();
+      },
+    });
+    holdToTalk.current = controller;
+    const blur = () => controller.up();
+    window.addEventListener("keydown", controller.down);
+    window.addEventListener("keyup", controller.up);
+    window.addEventListener("blur", blur);
+    return () => {
+      controller.reset();
+      window.removeEventListener("keydown", controller.down);
+      window.removeEventListener("keyup", controller.up);
+      window.removeEventListener("blur", blur);
     };
-    document.addEventListener("visibilitychange", hidden);
-    return () => document.removeEventListener("visibilitychange", hidden);
-  }, []);
+  }, [settings]);
   useEffect(() => {
-    if (!settings && !guide) return;
+    if (!settings) return;
     const previous = document.activeElement as HTMLElement | null;
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-    const first = dialog?.querySelector<HTMLElement>("button,input");
-    first?.focus();
+    dialog?.querySelector<HTMLElement>("button,input")?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSettings(false);
-        setGuide(false);
+      if (event.key === "Escape") setSettings(false);
+      if (event.key !== "Tab" || !dialog) return;
+      const items = [
+        ...dialog.querySelectorAll<HTMLElement>("button:not(:disabled),input"),
+      ];
+      const first = items[0],
+        last = items.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
       }
-      if (event.key === "Tab" && dialog) {
-        const items = [
-          ...dialog.querySelectorAll<HTMLElement>(
-            "button:not(:disabled),input,a[href]",
-          ),
-        ];
-        const first = items[0],
-          last = items.at(-1);
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        }
-        if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
+      if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -466,613 +576,333 @@ export default function App() {
       document.removeEventListener("keydown", onKey);
       previous?.focus();
     };
-  }, [settings, guide]);
+  }, [settings]);
   async function copy() {
     if (!output) return;
     try {
       await navigator.clipboard.writeText(output);
-      setCopied(true);
+      setCopyState("copied");
       setAnnouncement("Text copied.");
-      window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      showError("Clipboard unavailable. Select the text and copy it manually.");
+      setCopyState("manual");
+      showError("Select the text to copy it manually.");
     }
   }
-  function download() {
-    const url = URL.createObjectURL(
-      new Blob([output], { type: "text/plain;charset=utf-8" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `wispr-${new Date().toISOString().slice(0, 10)}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-  const statusLabel =
+  const statusText =
     status === "connecting"
-      ? "Connecting…"
+      ? stage || "Connecting…"
       : connected
-        ? "PC connected"
-        : "Connect your PC";
-
+        ? "Connected"
+        : "Connect PC";
+  const micLabel =
+    status === "recording"
+      ? "Stop recording"
+      : status === "starting"
+        ? "Starting microphone"
+        : status === "processing"
+          ? "Processing"
+          : connected
+            ? "Start recording"
+            : "Connect to record";
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <a className="brand" href="/" aria-label="Remote Wispr home">
-          <span className="brand-mark">
-            <AudioLines size={23} />
-          </span>
-          <span>
-            remote<span className="brand-light">wispr</span>
-            <small>YOUR VOICE. YOUR SPACE.</small>
-          </span>
-        </a>
-        <div className="nav-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <AudioLines size={22} />
+          <span>Remote Wispr</span>
+        </div>
+        <button
+          className="connection-button"
+          onClick={() => {
+            setError("");
+            setSettings(true);
+          }}
+          disabled={busy}
+          aria-label={`Connection settings: ${statusText}`}
+        >
+          <span className={`status-dot ${connected ? "online" : ""}`} />
+          <span>{statusText}</span>
+          <Settings2 size={17} />
+        </button>
+      </header>
+      <section className="controls" aria-label="Recording options">
+        <div className="segmented" role="group" aria-label="Spoken language">
           <button
-            className="nav-item active"
+            aria-pressed={language === "th"}
+            disabled={busy}
+            onClick={() => setLanguage("th")}
+          >
+            <span lang="th">ก</span> Speak Thai
+          </button>
+          <button
+            aria-pressed={language === "en"}
+            disabled={busy}
+            onClick={() => setLanguage("en")}
+          >
+            <span>Aa</span> Speak English
+          </button>
+        </div>
+        <div className="segmented" role="group" aria-label="Output mode">
+          <button
+            aria-pressed={action === "transcribe"}
+            disabled={busy}
+            onClick={() => setAction("transcribe")}
+          >
+            Transcript
+          </button>
+          <button
+            aria-pressed={action === "translate"}
+            disabled={busy}
+            onClick={() => setAction("translate")}
+          >
+            Translation <small>{language === "th" ? "→ EN" : "→ TH"}</small>
+          </button>
+        </div>
+      </section>
+      {error && !settings && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          <button aria-label="Dismiss error" onClick={() => setError("")}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
+      <section className="result-panel" aria-label="Result">
+        <div className="result-toolbar">
+          {result?.translation ? (
+            <button
+              className="text-toggle"
+              onClick={() => {
+                setOriginal(!original);
+                setCopyState("idle");
+              }}
+            >
+              {original ? "Original" : "Translation"}
+            </button>
+          ) : (
+            <span className="result-label">
+              {status === "recording" ? "Listening…" : "Text"}
+            </span>
+          )}
+          <span
+            className={`copy-status ${copyState === "manual" ? "needs-copy" : ""}`}
+            role="status"
+          >
+            {copyState === "copied"
+              ? "Copied"
+              : copyState === "manual"
+                ? "Tap Copy"
+                : copyState === "copying"
+                  ? "Copying…"
+                  : "Auto-copy on"}
+          </span>
+          <button
+            className="icon-button"
+            onClick={() => void copy()}
+            disabled={!output}
+            aria-label="Copy text"
+          >
+            {copyState === "copied" ? <Check size={18} /> : <Copy size={18} />}
+          </button>
+          <button
+            className="icon-button"
+            disabled={!output || busy}
+            aria-label="Clear text"
             onClick={() => {
-              setSettings(false);
-              setGuide(false);
+              currentRun.current++;
+              setResult(null);
+              setPartial("");
+              setCopyState("idle");
             }}
           >
-            <AudioLines size={19} /> Dictation{" "}
-            <span className="nav-pill">LIVE</span>
+            <Trash2 size={17} />
           </button>
-          <button
-            className="nav-item"
-            onClick={() => setSettings(true)}
-            disabled={busy}
-          >
-            <PlugZap size={19} /> Connection
-          </button>
-        </nav>
-        <div className="sidebar-note">
-          <span className="small-orbit">
-            <ShieldCheck size={20} />
-          </span>
-          <h3>A little more private.</h3>
-          <p>
-            Your voice is processed on your own PC. Your thoughts stay yours.
-          </p>
-          <span className="privacy-tag">
-            <span /> Local GPU inference
-          </span>
         </div>
-        <div className="sidebar-bottom">
-          <button className="nav-item" onClick={() => setGuide(true)}>
-            <CircleHelp size={18} /> Getting started <ExternalLink size={13} />
-          </button>
-          <div className="personal">
-            <span className="avatar">Y</span>
-            <div>
-              Your workspace<small>Personal · No cloud AI</small>
-            </div>
-            <ShieldCheck size={16} />
-          </div>
-        </div>
-      </aside>
-      <div className="workspace">
-        <header className="topbar">
-          <div className="breadcrumb">
-            Workspace <span>/</span>
-            <strong>Dictation</strong>
-          </div>
-          <button
-            className={`connection-button ${connected ? "online" : ""}`}
-            onClick={() => setSettings(true)}
-            disabled={busy}
-          >
-            <span className="status-dot" />
-            {statusLabel}
-            <ChevronDown size={14} />
-          </button>
-        </header>
-        <main>
-          <div className="page-heading">
-            <div>
-              <div className="eyebrow">
-                <span /> LESS TYPING, MORE THINKING
-              </div>
-              <h1>
-                Your voice, <em>in writing.</em>
-              </h1>
-              <p>Speak your mind. We’ll find the words.</p>
-            </div>
-            <div className="heading-icon" aria-hidden="true">
-              <AudioLines size={36} />
-            </div>
-          </div>
-          {error && (
-            <div className="error-banner" role="alert">
-              <span>{error}</span>
-              <button aria-label="Dismiss message" onClick={() => setError("")}>
-                <X size={17} />
-              </button>
-            </div>
-          )}
-          <div className="studio-grid">
-            <section className="record-card" aria-labelledby="record-heading">
-              <div className="card-heading">
-                <span className="section-icon">
-                  <Mic size={17} />
-                </span>
-                <h2 id="record-heading">Start with a thought</h2>
-                <span className="step-tag">01</span>
-              </div>
-              <fieldset disabled={busy}>
-                <legend>I'm speaking in</legend>
-                <div className="segmented language">
-                  <button
-                    type="button"
-                    className={language === "th" ? "selected" : ""}
-                    onClick={() => setLanguage("th")}
-                    aria-pressed={language === "th"}
-                  >
-                    <span className="language-glyph">ก</span>
-                    <span>
-                      Thai <small>ภาษาไทย</small>
-                    </span>
-                    {language === "th" && <Check size={14} />}
-                  </button>
-                  <button
-                    type="button"
-                    className={language === "en" ? "selected" : ""}
-                    onClick={() => setLanguage("en")}
-                    aria-pressed={language === "en"}
-                  >
-                    <span className="language-glyph latin">Aa</span>
-                    <span>
-                      English <small>English</small>
-                    </span>
-                    {language === "en" && <Check size={14} />}
-                  </button>
-                </div>
-              </fieldset>
-              <fieldset disabled={busy}>
-                <legend>Give me</legend>
-                <div className="segmented output-mode">
-                  <button
-                    type="button"
-                    className={action === "transcribe" ? "selected" : ""}
-                    onClick={() => setAction("transcribe")}
-                    aria-pressed={action === "transcribe"}
-                  >
-                    <FileText size={16} /> Transcript
-                  </button>
-                  <button
-                    type="button"
-                    className={action === "translate" ? "selected" : ""}
-                    onClick={() => setAction("translate")}
-                    aria-pressed={action === "translate"}
-                  >
-                    <Languages size={17} /> Translation
-                  </button>
-                </div>
-                <p className="mode-caption">
-                  {action === "translate"
-                    ? `${names[language]} speech, ${names[language === "th" ? "en" : "th"]} text. Meaning intact.`
-                    : "Your words, with a little room to breathe."}
-                </p>
-              </fieldset>
-              <div
-                className={`microphone-zone ${status === "recording" ? "is-recording" : ""}`}
-              >
-                <div className="mic-halo">
-                  <div className="mic-orbit" />
-                  <button
-                    className="mic-button"
-                    aria-label={
-                      status === "recording"
-                        ? "Stop recording"
-                        : status === "processing"
-                          ? "Processing recording"
-                          : "Start recording"
-                    }
-                    disabled={
-                      status === "starting" ||
-                      status === "processing" ||
-                      status === "connecting"
-                    }
-                    onClick={() =>
-                      status === "recording"
-                        ? void stop()
-                        : connected
-                          ? void record()
-                          : setSettings(true)
-                    }
-                  >
-                    {["starting", "processing"].includes(status) ? (
-                      <LoaderCircle className="spin" size={31} />
-                    ) : status === "recording" ? (
-                      <Square size={26} fill="currentColor" />
-                    ) : (
-                      <Mic size={33} strokeWidth={1.7} />
-                    )}
-                  </button>
-                </div>
-                <div className="waveform" aria-hidden="true">
-                  {Array.from({ length: 35 }, (_, i) => (
-                    <span
-                      key={i}
-                      style={{
-                        height:
-                          status === "recording"
-                            ? `${Math.min(38, 5 + Math.abs(Math.sin(i * 1.9 + seconds)) * level * 450)}px`
-                            : `${3 + Math.abs(Math.sin(i * 1.3)) * 7}px`,
-                        opacity: status === "recording" ? 0.9 : 0.26,
-                      }}
-                    />
-                  ))}
-                </div>
-                <strong className="record-state">
-                  {status === "recording"
-                    ? "Listening to you…"
-                    : status === "starting"
-                      ? "Opening your microphone…"
-                      : status === "processing"
-                        ? stage === "translating"
-                          ? "Finding the translation…"
-                          : "Putting it into words…"
-                        : "A tap. A thought. That’s it."}
-                </strong>
-                <p className="record-hint">
-                  {status === "recording"
-                    ? `${time(seconds)} / 02:00 · Tap to finish`
-                    : status === "processing"
-                      ? "Your PC is taking care of it."
-                      : connected
-                        ? "Tap the mic and speak naturally"
-                        : "Connect your PC, then tap to speak"}
-                </p>
-              </div>
-              {busy && (
-                <button className="cancel-button" onClick={() => cancel()}>
-                  Cancel recording
-                </button>
-              )}
-              <div className="record-footer">
-                <ShieldCheck size={14} />
-                <span>Processed on your PC</span>
-                <span className="footer-separator" />
-                <span>Up to 2 minutes</span>
-              </div>
-            </section>
-            <section className="text-card" aria-labelledby="text-heading">
-              <div className="card-heading">
-                <span className="section-icon">
-                  <FileText size={17} />
-                </span>
-                <h2 id="text-heading">A space for your words</h2>
-                <span className="result-badge">
-                  {result?.translation ? "TRANSLATION" : "TRANSCRIPT"}
-                </span>
-              </div>
-              <div className="text-toolbar">
-                <div className="result-tabs">
-                  <button
-                    className={resultTab === "output" ? "current" : ""}
-                    onClick={() => setResultTab("output")}
-                  >
-                    {result?.translation
-                      ? names[result.language === "th" ? "en" : "th"]
-                      : "Your text"}
-                    {(result?.translation || partial) && (
-                      <span className="tiny-dot" />
-                    )}
-                  </button>
-                  {result?.translation && (
-                    <button
-                      className={resultTab === "original" ? "current" : ""}
-                      onClick={() => setResultTab("original")}
-                    >
-                      Original · {names[result.language]}
-                    </button>
-                  )}
-                </div>
-                <button
-                  className="icon-button"
-                  title="Clear text"
-                  aria-label="Clear text"
-                  disabled={!output || busy}
-                  onClick={() => {
-                    setResult(null);
-                    setPartial("");
+        <textarea
+          className="result-text"
+          aria-label="Recognized text"
+          readOnly
+          value={output}
+          placeholder="Your text appears here…"
+        />
+      </section>
+      <section
+        className={`recorder ${status === "recording" ? "active" : ""}`}
+        aria-label="Microphone"
+      >
+        <div className="recording-detail">
+          {status === "recording" ? (
+            <>
+              <span className="record-dot" />
+              {clock(seconds)}
+              <span className="level-meter">
+                <i
+                  style={{
+                    width: `${Math.max(5, Math.min(100, level * 250))}%`,
                   }}
-                >
-                  <RotateCcw size={15} />
-                </button>
-              </div>
-              <div className={`text-content ${output ? "has-text" : ""}`}>
-                {output ? (
-                  <textarea
-                    aria-label="Recognized text"
-                    readOnly
-                    value={output}
-                    spellCheck={false}
-                  />
-                ) : (
-                  <div className="empty-state">
-                    <div className="paper-illustration" aria-hidden="true">
-                      <span className="paper-line" />
-                      <span className="paper-line" />
-                      <span className="paper-line short" />
-                      <span className="paper-mic">
-                        <AudioLines size={25} />
-                      </span>
-                      <span className="paper-spark">✦</span>
-                    </div>
-                    <h3>Good thoughts start here.</h3>
-                    <p>
-                      Record something. Your transcript
-                      <br />
-                      will appear in this space.
-                    </p>
-                    <span className="empty-languages">
-                      ไทย <span>↔</span> English
-                    </span>
-                  </div>
-                )}
-              </div>
-              <div className="text-actions">
-                <span className="word-count">
-                  {output
-                    ? `${output.length.toLocaleString()} characters`
-                    : "Ready when you are"}
-                  {partial && !result && (
-                    <span className="draft-label"> · Live draft</span>
-                  )}
-                </span>
-                <div>
-                  <button
-                    className="icon-button download-button"
-                    title="Download text"
-                    aria-label="Download text"
-                    onClick={download}
-                    disabled={!result?.text || busy}
-                  >
-                    <Download size={17} />
-                  </button>
-                  <button
-                    className="copy-button"
-                    onClick={() => void copy()}
-                    disabled={!output}
-                  >
-                    {copied ? <Check size={15} /> : <Copy size={15} />}{" "}
-                    {copied ? "Copied" : "Copy text"}
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-          <div className="under-studio">
-            <span>
-              <Headphones size={15} />
-              {language === "th"
-                ? "Thai text appears as you speak."
-                : "English text appears after you stop."}{" "}
-              {action === "translate" &&
-                "Translation follows the completed transcript."}
-            </span>
-            <span className="keyboard-tip">Just speak naturally.</span>
-          </div>
-          <section className="engine-card">
-            <div className={`engine-icon ${connected ? "connected" : ""}`}>
-              <Monitor size={22} />
-            </div>
-            <div className="engine-info">
-              <h3>
-                {connected
-                  ? "Your PC is doing the thinking."
-                  : "Your own little voice studio."}
-              </h3>
-              <p>
-                {connected
-                  ? `${gpu || "NVIDIA GPU"} · Thai & English${translationReady ? " · Translation ready" : ""}`
-                  : "Connect your home PC to turn your voice into something useful."}
-              </p>
-            </div>
-            <div className="engine-state">
-              {connected ? (
-                <>
-                  <span className="status-dot" /> GPU ready
-                </>
-              ) : (
-                <button onClick={() => setSettings(true)}>
-                  Set up connection <Settings2 size={15} />
-                </button>
-              )}
-            </div>
-          </section>
-          <footer className="page-footer">
-            <span>Made for your train of thought.</span>
-            <span>
-              {sessions
-                ? `${sessions} ${sessions === 1 ? "thought" : "thoughts"} captured this session`
-                : "No audio history. No cloud AI."}
-              <span className="footer-tiny-dot" /> Remote Wispr
-            </span>
-          </footer>
-        </main>
-      </div>
-      {(settings || guide) && (
+                />
+              </span>
+            </>
+          ) : status === "processing" ? (
+            stage
+          ) : status === "starting" ? (
+            "Starting…"
+          ) : (
+            ""
+          )}
+        </div>
+        <button
+          className="mic-button"
+          aria-label={micLabel}
+          aria-pressed={status === "recording"}
+          disabled={
+            status === "starting" ||
+            status === "processing" ||
+            status === "connecting" ||
+            (action === "translate" && connected && !translationReady)
+          }
+          onClick={() => {
+            if (status === "recording") void stop();
+            else if (status === "ready") void record();
+            else if (saved.current.credential)
+              connect(saved.current.endpoint, saved.current.credential);
+            else setSettings(true);
+          }}
+        >
+          {status === "recording" ? (
+            <Square size={28} fill="currentColor" />
+          ) : status === "starting" ||
+            status === "processing" ||
+            status === "connecting" ? (
+            <LoaderCircle className="spin" size={31} />
+          ) : (
+            <Mic size={31} />
+          )}
+        </button>
+        <div className="recording-detail right">
+          {busy && (
+            <button className="cancel-button" onClick={() => cancel()}>
+              Cancel
+            </button>
+          )}
+        </div>
+        <p className="desktop-shortcuts">
+          Hold <kbd>Right Alt</kbd> Thai <span>·</span> <kbd>Right Ctrl</kbd>{" "}
+          English
+        </p>
+      </section>
+      <span className="sr-only" aria-live="polite">
+        {announcement}
+      </span>
+      {settings && (
         <div
-          className="modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setSettings(false);
-              setGuide(false);
-            }
+          className="modal-overlay"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSettings(false);
           }}
         >
           <section
-            className="modal"
+            className="connection-dialog"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="modal-title"
+            aria-labelledby="connection-title"
           >
-            <button
-              className="modal-close icon-button"
-              aria-label="Close dialog"
-              onClick={() => {
-                setSettings(false);
-                setGuide(false);
+            <div className="dialog-heading">
+              <h1 id="connection-title">Connect your PC</h1>
+              <button
+                className="icon-button"
+                aria-label="Close settings"
+                onClick={() => setSettings(false)}
+              >
+                <X size={21} />
+              </button>
+            </div>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                connect();
               }}
             >
-              <X size={21} />
-            </button>
-            <span className="modal-icon">
-              {guide ? <CircleHelp size={25} /> : <Monitor size={25} />}
-            </span>
-            <h2 id="modal-title">
-              {guide ? "Your voice. Your PC." : "Bring your PC into the loop."}
-            </h2>
-            <p className="modal-description">
-              {guide
-                ? "A private place to turn Thai or English speech into text, wherever you are."
-                : "Keep Tailscale connected on this device and your home PC. Your voice takes the private route."}
-            </p>
-            {guide ? (
-              <>
-                <ol className="setup-steps">
-                  <li>
-                    <strong>Start your home studio</strong>
-                    <p>
-                      Run the Remote Wispr gateway on your GPU PC and wait for
-                      the models to be ready.
-                    </p>
-                  </li>
-                  <li>
-                    <strong>Make the private connection</strong>
-                    <p>
-                      Turn on Tailscale on both devices. Open Connection and
-                      enter your PC’s HTTPS address and pairing key.
-                    </p>
-                  </li>
-                  <li>
-                    <strong>Make it yours</strong>
-                    <p>
-                      Choose Thai or English, then transcript or translation.
-                      Tap the microphone, speak, and tap again to finish.
-                    </p>
-                  </li>
-                </ol>
-                <p className="modal-footnote">
-                  Keep the app open while recording. Text is kept only in this
-                  tab until you clear it or close the page.
-                </p>
-                <button
-                  className="primary-button"
-                  onClick={() => {
-                    setGuide(false);
-                    setSettings(true);
-                  }}
-                >
-                  Connect your PC
-                </button>
-              </>
-            ) : (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  connect();
+              <label htmlFor="gateway">Tailscale address</label>
+              <input
+                id="gateway"
+                type="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={endpoint}
+                onChange={(event) => setEndpoint(event.target.value)}
+                required
+                placeholder="https://your-pc.your-tailnet.ts.net"
+              />
+              <label htmlFor="token">Gateway token</label>
+              <input
+                id="token"
+                type="password"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                autoComplete="off"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                placeholder={
+                  remembered
+                    ? "Saved on this device"
+                    : "Paste GATEWAY_TOKEN once"
+                }
+                required={!remembered}
+                onPaste={(event) => {
+                  const text =
+                    event.clipboardData.getData("text/plain") ||
+                    event.clipboardData.getData("text");
+                  if (!text) return;
+                  try {
+                    const normalized = normalizePairingKey(text);
+                    event.preventDefault();
+                    setToken(normalized);
+                  } catch {
+                    /* Validate native paste on submit. */
+                  }
                 }}
+              />
+              <p className="input-help">
+                Saved on this device. Reconnects when you reopen the app.
+              </p>
+              {error && (
+                <p className="form-error" role="alert">
+                  {error}
+                </p>
+              )}
+              <button
+                className="primary-button"
+                disabled={status === "connecting"}
+                type="submit"
               >
-                <label className="input-label" htmlFor="gateway">
-                  Your PC’s Tailscale address
-                </label>
-                <input
-                  id="gateway"
-                  type="url"
-                  placeholder="https://your-pc.your-tailnet.ts.net"
-                  autoComplete="url"
-                  value={endpoint}
-                  onChange={(event) => setEndpoint(event.target.value)}
-                  required
-                />
-                <p className="input-help">
-                  Use the HTTPS address shown by Tailscale Serve.
-                </p>
-                <label className="input-label" htmlFor="pairing">
-                  Pairing code or key
-                </label>
-                <input
-                  id="pairing"
-                  type={/^\d{0,6}$/.test(key) ? "text" : "password"}
-                  inputMode={/^\d{0,6}$/.test(key) ? "numeric" : "text"}
-                  placeholder="Enter the 6-digit code from your PC"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={key}
-                  onChange={(event) => setKey(event.target.value)}
-                  onPaste={(event) => {
-                    const pasted =
-                      event.clipboardData.getData("text/plain") ||
-                      event.clipboardData.getData("text");
-                    if (!pasted) return;
-                    try {
-                      const normalized = normalizePairingKey(pasted);
-                      event.preventDefault();
-                      setKey(normalized);
-                      setError("");
-                    } catch {
-                      // Keep native Safari paste available; validate on Connect.
-                    }
-                  }}
-                  required
-                />
-                <p className="input-help">
-                  Use a one-time code generated on your PC. Codes last 24
-                  hours. You can also paste the GATEWAY_TOKEN value or line
-                  from .env.gateway.
-                </p>
-                {error && (
-                  <p className="modal-error" role="alert">
-                    {error}
-                  </p>
-                )}
+                {status === "connecting" ? "Connecting…" : "Save & connect"}
+              </button>
+              {remembered && (
                 <button
-                  className="primary-button"
-                  type="submit"
-                  disabled={status === "connecting"}
+                  className="forget-button"
+                  type="button"
+                  onClick={() => {
+                    disconnect();
+                    forgetConnection(
+                      storage("localStorage"),
+                      storage("sessionStorage"),
+                    );
+                    saved.current = { endpoint, credential: "" };
+                    setRemembered(false);
+                    setToken("");
+                    setError("");
+                  }}
                 >
-                  {status === "connecting" ? (
-                    <LoaderCircle size={17} className="spin" />
-                  ) : (
-                    <Radio size={17} />
-                  )}{" "}
-                  {status === "connecting" ? "Connecting…" : "Connect to my PC"}
+                  Forget this device
                 </button>
-                {connected && (
-                  <button
-                    className="disconnect-button"
-                    type="button"
-                    onClick={() => {
-                      disconnect();
-                      sessionStorage.removeItem("wispr.key");
-                      setKey("");
-                    }}
-                  >
-                    <Power size={14} /> Disconnect this device
-                  </button>
-                )}
-                <div className="modal-footnote">
-                  <ShieldCheck size={15} />
-                  <span>
-                    Only paired devices on your Tailscale network can use your
-                    PC. No cloud speech services.
-                  </span>
-                </div>
-              </form>
-            )}
+              )}
+            </form>
           </section>
         </div>
       )}
-      <div className="sr-only" role="status" aria-live="polite">
-        {announcement}
-      </div>
-    </div>
+    </main>
   );
 }

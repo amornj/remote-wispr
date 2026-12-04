@@ -4,9 +4,11 @@ A personal Thai and English voice workspace. The webapp runs on Vercel; audio tr
 
 ## What it does
 
-Choose Thai or English and Transcript or Translation. Tap the mic, speak, then tap again to finish. Thai partial text appears while speaking. The existing English Bark worker produces its cleaned transcript after Stop. ChindaMT translates completed transcripts in either direction. Translation failures preserve the source transcript. Copy or download the result.
+Choose Speak Thai or Speak English and Transcript or Translation. Tap the mic, speak, then tap again to finish. On desktop, hold **Right Alt** for Thai or **Right Ctrl** for English and release to finish; the browser tab must be active. The selected output mode applies to either shortcut. Shortcuts are disabled in settings and text fields. Thai partial text appears while speaking. English Bark produces its cleaned transcript after Stop. ChindaMT translates completed transcripts in either direction. Translation failures preserve the source transcript.
 
-Recordings are limited to two minutes. Keep the page open and the PC awake. Backgrounding the page stops microphone recording. Audio and transcripts are not saved by the gateway. Current results remain in browser memory until cleared, reloaded, or closed. The endpoint is remembered locally; the pairing key is kept in session storage and is never sent to Vercel.
+Final text is copied automatically. The clipboard request starts during the Stop tap or shortcut release, allowing Safari to receive the result asynchronously. If the browser blocks clipboard access, the result stays visible and **Copy** remains available. The main screen fits the phone viewport; long results scroll inside the text area.
+
+Recordings are limited to two minutes. Keep the page open and the PC awake. Backgrounding the page stops microphone recording. Audio and transcripts are not saved by the gateway. Current results remain in browser memory until cleared, reloaded, or closed. The endpoint and a signed device credential are remembered in browser local storage. Reopening the app reconnects automatically without entering the gateway token again. The gateway token is never sent to Vercel.
 
 ## Requirements
 
@@ -26,7 +28,7 @@ npm run gateway
 
 Wait for `Ready: Thai + English speech on CUDA, translation fully offloaded to Vulkan.` The gateway binds only to `127.0.0.1:8787`. Its Chinda server uses a separate loopback port, `18396`, leaving Advance's `18395` configuration intact. Quit the Advance desktop app before running this companion to avoid loading duplicate GPU models. The gateway starts its own worker and reuses the files, not the desktop app's private process.
 
-The setup command generates a random 43-character key in the ignored **.env.gateway** file. Copy its `GATEWAY_TOKEN` value into the webapp's Connection dialog. Pasting the whole `GATEWAY_TOKEN=...` line or a quoted value also works; the app removes that formatting and preserves letter case. iOS capitalization, autocorrection, and spellchecking are disabled for the pairing field. Only successfully authenticated keys are kept in tab session storage. Do not commit that file or put the key in a Vercel environment variable. To revoke paired devices, change the key and restart the gateway.
+The setup command generates a random 43-character key in the ignored **.env.gateway** file. Paste its `GATEWAY_TOKEN` value once into **Gateway token** in the connection settings, then choose **Save & connect**. Pasting the whole `GATEWAY_TOKEN=...` line or a quoted value also works. Only an authenticated device credential is persisted. Do not commit the env file or put its key in a Vercel environment variable. To revoke remembered devices, change the key and restart the gateway.
 
 For a hidden background process:
 
@@ -44,11 +46,9 @@ Use `npm run gateway:stop` to shut down a background gateway and its owned GPU p
 # Equivalent: tailscale serve --bg http://127.0.0.1:8787
 ```
 
-For easy phone pairing, run `npm run pair` on the PC, then enter its **6-digit code** in the webapp's **Pairing code or key** field. Each code works once, expires after 24 hours, and is disabled after five incorrect code attempts. Generating a new code replaces the previous one; restarting the gateway invalidates unused codes. Code generation requires the local gateway key and is unavailable from a browser or through the Tailscale hostname.
+Six-digit pairing codes and the code-generation endpoint have been removed. After token login, the browser receives a signed device credential with no scheduled expiry. It survives closing the browser and restarting the gateway while the gateway key stays the same. Existing unexpired sessions upgrade automatically. **Forget this device**, clearing site data, or changing the gateway key requires a new token login. Private browsing may discard saved data on closure. Device credentials cannot shut down the gateway.
 
-After pairing, the browser receives a signed device session valid for up to 30 days, saved only in that tab's session storage. It survives gateway restarts while the gateway key stays the same. Changing `GATEWAY_TOKEN` and restarting revokes these sessions. Device sessions cannot issue new pairing codes or shut down the gateway. The full gateway key remains supported.
-
-If Tailscale asks to enable MagicDNS/HTTPS, follow its setup link. Open the Vercel app on your phone, choose **Connect your PC**, and enter the HTTPS `https://your-pc.your-tailnet.ts.net` address and pairing key. Allow microphone and local-network browser permissions if prompted. Only use **Serve**, not public Funnel, for this private deployment. No purchased domain, exit node, or router port forwarding is needed. Your tailnet policy must allow the recording device to reach the PC on HTTPS port 443.
+If Tailscale asks to enable MagicDNS/HTTPS, follow its setup link. Open the Vercel app on your phone, choose **Connect PC**, and enter the HTTPS `https://your-pc.your-tailnet.ts.net` address and gateway token once. Allow microphone and local-network browser permissions if prompted. Use **Serve**, not public Funnel, for this private deployment. No purchased domain, exit node, or router port forwarding is needed. Your tailnet policy must allow the recording device to reach the PC on HTTPS port 443.
 
 The browser connects directly to the PC using WSS. Vercel does not need to join your tailnet. The gateway validates the exact webapp Origin and authenticates the first WebSocket message before any model operation. The shared key never appears in URL parameters. The gateway admits one recording at a time and bounds payloads, queued audio, session duration, and unauthenticated connections.
 
