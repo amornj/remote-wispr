@@ -44,6 +44,10 @@ Use `npm run gateway:stop` to shut down a background gateway and its owned GPU p
 # Equivalent: tailscale serve --bg http://127.0.0.1:8787
 ```
 
+For easy phone pairing, run `npm run pair` on the PC, then enter its **6-digit code** in the webapp's **Pairing code or key** field. Each code works once, expires after 10 minutes, and is disabled after five incorrect code attempts. Generating a new code replaces the previous one. Code generation requires the local gateway key and is unavailable from a browser or through the Tailscale hostname.
+
+After pairing, the browser receives a signed device session valid for up to 30 days, saved only in that tab's session storage. It survives gateway restarts while the gateway key stays the same. Changing `GATEWAY_TOKEN` and restarting revokes these sessions. Device sessions cannot issue new pairing codes or shut down the gateway. The full gateway key remains supported.
+
 If Tailscale asks to enable MagicDNS/HTTPS, follow its setup link. Open the Vercel app on your phone, choose **Connect your PC**, and enter the HTTPS `https://your-pc.your-tailnet.ts.net` address and pairing key. Allow microphone and local-network browser permissions if prompted. Only use **Serve**, not public Funnel, for this private deployment. No purchased domain, exit node, or router port forwarding is needed. Your tailnet policy must allow the recording device to reach the PC on HTTPS port 443.
 
 The browser connects directly to the PC using WSS. Vercel does not need to join your tailnet. The gateway validates the exact webapp Origin and authenticates the first WebSocket message before any model operation. The shared key never appears in URL parameters. The gateway admits one recording at a time and bounds payloads, queued audio, session duration, and unauthenticated connections.

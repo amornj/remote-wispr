@@ -2,6 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { normalizePairingKey } from "../src/pairing-key.mjs";
 const key = "A".repeat(20) + "b".repeat(20) + "_-9";
+test("accepts a six-digit one-time code including a leading zero", () => {
+  assert.equal(normalizePairingKey(" 012345 "), "012345");
+  assert.equal(normalizePairingKey("012 345"), "012345");
+  assert.equal(normalizePairingKey("“012345”"), "012345");
+  assert.throws(() => normalizePairingKey("12345"));
+});
 
 test("accepts the exact key and preserves its case", () => {
   assert.equal(normalizePairingKey(key), key);

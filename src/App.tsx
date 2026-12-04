@@ -162,6 +162,7 @@ export default function App() {
       /* Storage may be disabled. */
     }
     const socket = new WebSocket(url);
+    let acceptedKey = normalizedKey;
     ws.current = socket;
     const timeout = window.setTimeout(() => {
       if (ws.current === socket && state.current === "connecting") {
@@ -184,17 +185,21 @@ export default function App() {
         return;
       }
       if (message.type === "hello" || message.type === "status") {
+        if (message.type === "hello") {
+          if (typeof message.sessionKey === "string")
+            acceptedKey = message.sessionKey;
+          setKey(acceptedKey);
+          try {
+            sessionStorage.setItem("wispr.key", acceptedKey);
+          } catch {
+            /* Pairing also works when session storage is disabled. */
+          }
+        }
         window.clearTimeout(timeout);
         setGpu(message.gpu || "");
         setTranslationReady(!!message.translationReady);
         if (message.ready) {
           if (state.current === "connecting") {
-            setKey(normalizedKey);
-            try {
-              sessionStorage.setItem("wispr.key", normalizedKey);
-            } catch {
-              /* Pairing also works when session storage is disabled. */
-            }
             changeStatus("ready");
             setSettings(false);
             setError("");
@@ -251,7 +256,7 @@ export default function App() {
           "Cannot reach your PC. Check Tailscale, your address, and browser network permissions.",
         );
     };
-    socket.onclose = ({ code }) => {
+    socket.onclose = ({ code, reason }) => {
       window.clearTimeout(timeout);
       if (ws.current !== socket) return;
       currentRun.current++;
@@ -268,7 +273,9 @@ export default function App() {
           /* Storage may be disabled. */
         }
         showError(
-          "Pairing key rejected. Copy GATEWAY_TOKEN from this PC’s .env.gateway file again. If you changed that file, restart the gateway.",
+          reason === "Pairing code rejected"
+            ? "That pairing code is invalid, expired, or already used. Generate a new code on your PC and enter its 6 digits."
+            : "Pairing key rejected. Use a fresh 6-digit pairing code from your PC, or copy the gateway key from .env.gateway.",
         );
       } else if (["recording", "processing", "starting"].includes(previous))
         showError(
@@ -987,12 +994,13 @@ export default function App() {
                   Use the HTTPS address shown by Tailscale Serve.
                 </p>
                 <label className="input-label" htmlFor="pairing">
-                  Pairing key
+                  Pairing code or key
                 </label>
                 <input
                   id="pairing"
-                  type="password"
-                  placeholder="Paste the key from your PC"
+                  type={/^\d{0,6}$/.test(key) ? "text" : "password"}
+                  inputMode={/^\d{0,6}$/.test(key) ? "numeric" : "text"}
+                  placeholder="Enter the 6-digit code from your PC"
                   autoComplete="off"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -1000,24 +1008,25 @@ export default function App() {
                   value={key}
                   onChange={(event) => setKey(event.target.value)}
                   onPaste={(event) => {
-                    event.preventDefault();
+                    const pasted =
+                      event.clipboardData.getData("text/plain") ||
+                      event.clipboardData.getData("text");
+                    if (!pasted) return;
                     try {
-                      setKey(
-                        normalizePairingKey(
-                          event.clipboardData.getData("text"),
-                        ),
-                      );
+                      const normalized = normalizePairingKey(pasted);
+                      event.preventDefault();
+                      setKey(normalized);
                       setError("");
-                    } catch (e) {
-                      showError((e as Error).message);
+                    } catch {
+                      // Keep native Safari paste available; validate on Connect.
                     }
                   }}
                   required
                 />
                 <p className="input-help">
-                  Paste the key value or the GATEWAY_TOKEN= line from
-                  .env.gateway. Generated keys contain 43 characters. Saved in
-                  this tab after a successful connection.
+                  Use a one-time code generated on your PC. Codes last 10
+                  minutes. You can also paste the GATEWAY_TOKEN value or line
+                  from .env.gateway.
                 </p>
                 {error && (
                   <p className="modal-error" role="alert">

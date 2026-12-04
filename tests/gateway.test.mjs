@@ -103,6 +103,42 @@ test("formatted clipboard input authenticates after client normalization", async
   }
   assert.deepEqual(f.operations, []);
 });
+test("local code generation pairs one device and the device session reconnects", async (t) => {
+  const f = await fixture(t);
+  const url = f.address.replace("ws:", "http:").replace("/ws", "/pairing-code");
+  const forbidden = await fetch(url, { method: "POST" });
+  assert.equal(forbidden.status, 404);
+  await forbidden.text();
+  const browser = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, Origin: origin },
+  });
+  assert.equal(browser.status, 404);
+  await browser.text();
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 200);
+  const { code } = await response.json();
+  const device = await f.client(code);
+  const hello = await device.next("hello");
+  assert.ok(hello.ready && typeof hello.sessionKey === "string");
+  device.close();
+  await once(device, "close");
+  const repeated = await f.client(code);
+  assert.equal((await once(repeated, "close"))[0], 4401);
+  const resumed = await f.client(hello.sessionKey);
+  assert.equal((await resumed.next("hello")).ready, true);
+  const noAdmin = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${hello.sessionKey}` },
+  });
+  assert.equal(noAdmin.status, 404);
+  await noAdmin.text();
+  resumed.close();
+  assert.deepEqual(f.operations, []);
+});
 test("rejects unknown origins before upgrading", async (t) => {
   const f = await fixture(t),
     socket = new WebSocket(f.address, { origin: "https://untrusted.example" });

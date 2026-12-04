@@ -1,6 +1,7 @@
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { createPairing } from "./pairing.mjs";
 
 export const MAX_AUDIO_BYTES = 16000 * 2 * 120;
 const MAX_QUEUED_BYTES = 16000 * 2 * 10;
@@ -27,18 +28,20 @@ export function createGateway({
       "Set a pairing key with at least 24 characters. Run npm run setup.",
     );
   const allowed = new Set(origins);
+  const pairing = createPairing({ secret: token });
   let owner = null;
   const httpServer = http.createServer((req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (
+    const localAdmin =
       req.method === "POST" &&
-      req.url === "/shutdown" &&
-      onShutdown &&
       !req.headers.origin &&
       /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || "") &&
-      authorized(req.headers.authorization?.replace(/^Bearer /, ""), token)
-    ) {
+      authorized(req.headers.authorization?.replace(/^Bearer /, ""), token);
+    if (req.url === "/pairing-code" && localAdmin) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(pairing.issue()));
+    } else if (req.url === "/shutdown" && localAdmin && onShutdown) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end('{"stopping":true}');
       setImmediate(onShutdown);
@@ -104,8 +107,19 @@ export function createGateway({
             } catch {
               /* Invalid first message. */
             }
-            if (message?.type !== "auth" || !authorized(message.key, token)) {
-              ws.close(4401, "Pairing key rejected");
+            let sessionKey = null;
+            const existingCredential =
+              message?.type === "auth" &&
+              (authorized(message.key, token) || pairing.verify(message.key));
+            if (!existingCredential && message?.type === "auth")
+              sessionKey = pairing.redeem(message.key);
+            if (!existingCredential && !sessionKey) {
+              ws.close(
+                4401,
+                /^\d{6}$/.test(message?.key || "")
+                  ? "Pairing code rejected"
+                  : "Pairing key rejected",
+              );
               return;
             }
             clearTimeout(authTimer);
@@ -116,6 +130,7 @@ export function createGateway({
               translationReady: translator.ready,
               gpu: speech.gpu,
               version: 1,
+              ...(sessionKey ? { sessionKey } : {}),
             });
             return;
           }
