@@ -17,13 +17,22 @@ test("a six-digit code is single-use and yields a signed, restart-safe session",
   );
   assert.equal(pairing.verify(session + "changed"), false);
 });
-test("codes expire after ten minutes and are replaced by a newly issued code", () => {
+test("codes expire at exactly twenty-four hours", () => {
   let clock = Date.now();
   const pairing = createPairing({ secret, now: () => clock });
   const issued = pairing.issue();
-  assert.equal(issued.expiresInSeconds, 600);
-  clock += 600000;
+  assert.equal(issued.expiresInSeconds, 86400);
+  assert.equal(issued.expiresAt, clock + 86400000);
+  clock += 86400000;
   assert.equal(pairing.redeem(issued.code), null);
+});
+
+test("codes remain valid until just before twenty-four hours", () => {
+  let clock = Date.now();
+  const pairing = createPairing({ secret, now: () => clock });
+  const { code } = pairing.issue();
+  clock += 86400000 - 1;
+  assert.ok(pairing.redeem(code));
 });
 test("five incorrect code attempts invalidate the pending code", () => {
   const pairing = createPairing({ secret });

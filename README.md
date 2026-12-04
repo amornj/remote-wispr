@@ -44,7 +44,7 @@ Use `npm run gateway:stop` to shut down a background gateway and its owned GPU p
 # Equivalent: tailscale serve --bg http://127.0.0.1:8787
 ```
 
-For easy phone pairing, run `npm run pair` on the PC, then enter its **6-digit code** in the webapp's **Pairing code or key** field. Each code works once, expires after 10 minutes, and is disabled after five incorrect code attempts. Generating a new code replaces the previous one. Code generation requires the local gateway key and is unavailable from a browser or through the Tailscale hostname.
+For easy phone pairing, run `npm run pair` on the PC, then enter its **6-digit code** in the webapp's **Pairing code or key** field. Each code works once, expires after 24 hours, and is disabled after five incorrect code attempts. Generating a new code replaces the previous one; restarting the gateway invalidates unused codes. Code generation requires the local gateway key and is unavailable from a browser or through the Tailscale hostname.
 
 After pairing, the browser receives a signed device session valid for up to 30 days, saved only in that tab's session storage. It survives gateway restarts while the gateway key stays the same. Changing `GATEWAY_TOKEN` and restarting revokes these sessions. Device sessions cannot issue new pairing codes or shut down the gateway. The full gateway key remains supported.
 

@@ -120,7 +120,8 @@ test("local code generation pairs one device and the device session reconnects",
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(response.status, 200);
-  const { code } = await response.json();
+  const { code, expiresInSeconds } = await response.json();
+  assert.equal(expiresInSeconds, 86400);
   const device = await f.client(code);
   const hello = await device.next("hello");
   assert.ok(hello.ready && typeof hello.sessionKey === "string");

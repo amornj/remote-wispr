@@ -1024,8 +1024,8 @@ export default function App() {
                   required
                 />
                 <p className="input-help">
-                  Use a one-time code generated on your PC. Codes last 10
-                  minutes. You can also paste the GATEWAY_TOKEN value or line
+                  Use a one-time code generated on your PC. Codes last 24
+                  hours. You can also paste the GATEWAY_TOKEN value or line
                   from .env.gateway.
                 </p>
                 {error && (

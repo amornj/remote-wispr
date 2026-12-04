@@ -16,5 +16,6 @@ console.log(
   "Open https://remote-wispr.vercel.app on your phone and enter these 6 digits.",
 );
 console.log(
-  "Valid once, for 10 minutes. Keep Tailscale connected on both devices.",
+  "Valid once, for 24 hours. Keep Tailscale connected on both devices.",
 );
+console.log(`Expires: ${new Date(result.expiresAt).toLocaleString()}`);

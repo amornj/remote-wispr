@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 
-const CODE_TTL_MS = 10 * 60 * 1000;
+const CODE_TTL_MS = 24 * 60 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const equal = (a, b) => {
   const left = Buffer.from(a),
