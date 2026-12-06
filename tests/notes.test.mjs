@@ -62,16 +62,17 @@ test("date groups follow the device timezone across midnight", () => {
   );
 });
 
-test("copy selected and copy all use the displayed newest-first order", () => {
+test("copy selected and copy all use oldest-first order while Review stays newest first", () => {
   const store = storage();
   add(store, "first", "2026-12-04T10:00:00Z", "First");
   add(store, "second", "2026-12-05T10:00:00Z", "Second");
   add(store, "third", "2026-12-06T10:00:00Z", "Third");
   const notes = loadNotes(store);
-  assert.equal(notesText(notes), "Third\n\nSecond\n\nFirst");
-  assert.equal(notesText(notes, ["first", "third"]), "Third\n\nFirst");
+  assert.equal(notesText(notes), "First\n\nSecond\n\nThird");
+  assert.equal(notesText(notes, ["third", "first"]), "First\n\nThird");
   assert.equal(notesText(notes, []), "");
   assert.deepEqual(loadNotes(store), notes);
+  assert.deepEqual(notes.map((note) => note.id), ["third", "second", "first"]);
 });
 
 test("delete selected, delete all, and Undo preserve other notes", () => {

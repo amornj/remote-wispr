@@ -99,6 +99,7 @@ export function restoreNotes(store, deleted) {
 export function notesText(notes, ids) {
   const selected = ids == null ? null : new Set(ids);
   return newestFirst(notes)
+    .reverse()
     .filter((note) => selected == null || selected.has(note.id))
     .map((note) => note.text)
     .join("\n\n");
