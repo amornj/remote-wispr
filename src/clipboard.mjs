@@ -21,6 +21,7 @@ export function prepareAutoCopy(
   let resolve,
     reject,
     settled = false,
+    cancelled = false,
     writing;
   if (clipboard?.write && Item) {
     const content = new Promise((yes, no) => {
@@ -41,22 +42,22 @@ export function prepareAutoCopy(
   }
   return {
     async finish(text) {
-      if (settled) return false;
+      if (settled || cancelled) return false;
       settled = true;
       if (!text) {
         reject?.(new Error("No text to copy"));
         return false;
       }
       resolve?.(new Blob([text], { type: "text/plain" }));
-      if (
+      const copied =
         writing &&
         (await bounded(
           writing.then((ok) => {
             if (!ok) throw new Error("Clipboard denied");
           }),
-        ))
-      )
-        return true;
+        ));
+      if (cancelled) return false;
+      if (copied) return true;
       try {
         return await bounded(clipboard.writeText(text));
       } catch {
@@ -64,6 +65,7 @@ export function prepareAutoCopy(
       }
     },
     cancel() {
+      cancelled = true;
       if (!settled) {
         settled = true;
         reject?.(new Error("Recording cancelled"));

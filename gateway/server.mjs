@@ -155,6 +155,59 @@ export function createGateway({
               gpu: speech.gpu,
               busy: !!owner,
             });
+          } else if (message.type === "translate") {
+            const rejectTranslation = (messageText) =>
+              send(ws, {
+                type: "translation-error",
+                id: message.id,
+                message: messageText,
+              });
+            if (
+              !Number.isSafeInteger(message.id) ||
+              message.id < 1 ||
+              !["th", "en"].includes(message.language) ||
+              typeof message.text !== "string" ||
+              !message.text.trim() ||
+              message.text.length > 12000
+            ) {
+              rejectTranslation(
+                "Enter a transcript of 1–12,000 characters in Thai or English.",
+              );
+              return;
+            }
+            if (owner) {
+              rejectTranslation(
+                "Your PC is handling another request. Try again shortly.",
+              );
+              return;
+            }
+            if (!translator.ready) {
+              rejectTranslation(
+                "Translation model is unavailable. Restart the gateway.",
+              );
+              return;
+            }
+            owner = ws;
+            try {
+              const translation = await translator.translate(
+                message.text,
+                message.language,
+                aborter.signal,
+              );
+              send(ws, {
+                type: "translated",
+                id: message.id,
+                text: message.text,
+                language: message.language,
+                translation,
+              });
+            } catch (error) {
+              rejectTranslation(
+                error.message || "Translation failed. Try again.",
+              );
+            } finally {
+              if (owner === ws) owner = null;
+            }
           } else if (message.type === "start") {
             if (owner) {
               fail("Your PC is handling another recording. Try again shortly.");

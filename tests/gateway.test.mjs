@@ -88,6 +88,95 @@ test("rejects a wrong pairing key without touching the worker", async (t) => {
   assert.equal(code, 4401);
   assert.deepEqual(f.operations, []);
 });
+
+test("translates corrected text after capture in either direction without recording again", async (t) => {
+  const f = await fixture(t);
+  const calls = [];
+  f.translator.translate = async (text, language) => {
+    calls.push({ text, language });
+    return language === "th" ? "Corrected translation" : "คำแปลแก้ไข";
+  };
+  const socket = await f.client();
+  socket.json({ type: "start", language: "th", action: "transcribe" });
+  await socket.next("started");
+  socket.json({ type: "finish" });
+  await socket.next("result");
+  for (const [id, language, text] of [
+    [1, "th", "แก้ไขต้นฉบับ"],
+    [2, "en", "Corrected transcript"],
+  ]) {
+    socket.json({ type: "translate", id, language, text });
+    const response = await socket.next("translated");
+    assert.equal(response.id, id);
+    assert.equal(response.text, text);
+    assert.equal(response.language, language);
+    assert.ok(response.translation);
+  }
+  assert.deepEqual(calls, [
+    { text: "แก้ไขต้นฉบับ", language: "th" },
+    { text: "Corrected transcript", language: "en" },
+  ]);
+  assert.deepEqual(f.operations, ["start", "finish"]);
+  socket.close();
+});
+
+test("failed or invalid text translation preserves the connection for retry", async (t) => {
+  const f = await fixture(t),
+    socket = await f.client();
+  f.translator.translate = async () => {
+    throw new Error("Model failed");
+  };
+  socket.json({
+    type: "translate",
+    id: 1,
+    language: "en",
+    text: "Edited transcript",
+  });
+  assert.equal(
+    (await socket.next("translation-error")).message,
+    "Model failed",
+  );
+  for (const [id, text] of [
+    [2, ""],
+    [3, "a".repeat(12001)],
+  ]) {
+    socket.json({ type: "translate", id, language: "en", text });
+    assert.equal((await socket.next("translation-error")).id, id);
+  }
+  f.translator.translate = async () => "Recovered";
+  socket.json({
+    type: "translate",
+    id: 4,
+    language: "en",
+    text: "Edited transcript",
+  });
+  assert.equal((await socket.next("translated")).translation, "Recovered");
+  assert.deepEqual(f.operations, []);
+  socket.close();
+});
+
+test("post-capture translation cannot interrupt another device's recording", async (t) => {
+  const f = await fixture(t),
+    recording = await f.client(),
+    editor = await f.client();
+  recording.json({ type: "start", language: "en", action: "transcribe" });
+  await recording.next("started");
+  editor.json({
+    type: "translate",
+    id: 1,
+    language: "en",
+    text: "Edited transcript",
+  });
+  assert.match(
+    (await editor.next("translation-error")).message,
+    /another request/,
+  );
+  assert.deepEqual(f.operations, ["start"]);
+  recording.json({ type: "cancel" });
+  await recording.next("cancelled");
+  recording.close();
+  editor.close();
+});
 test("formatted clipboard input authenticates after client normalization", async (t) => {
   const f = await fixture(t);
   for (const input of [

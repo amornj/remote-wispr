@@ -20,6 +20,13 @@ import {
 } from "./connection.mjs";
 import { prepareAutoCopy, type AutoCopy } from "./clipboard.mjs";
 import { createHoldToTalk, type HoldToTalk } from "./shortcuts.mjs";
+import {
+  capturedResult,
+  editResult,
+  hasCurrentTranslation,
+  resultText,
+  type EditableResult,
+} from "./result.mjs";
 
 type Language = "th" | "en";
 type Action = "transcribe" | "translate";
@@ -30,12 +37,6 @@ type Status =
   | "starting"
   | "recording"
   | "processing";
-type Result = {
-  text: string;
-  translation?: string;
-  language: Language;
-  translationError?: string;
-};
 function storage(kind: "localStorage" | "sessionStorage") {
   try {
     return window[kind];
@@ -94,8 +95,7 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
-  const [result, setResult] = useState<Result | null>(null);
-  const [original, setOriginal] = useState(false);
+  const [result, setResult] = useState<EditableResult | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
   const [stage, setStage] = useState("");
@@ -119,6 +119,13 @@ export default function App() {
   const retry = useRef<number | undefined>(undefined);
   const retryCount = useRef(0);
   const autoCopy = useRef<AutoCopy | null>(null);
+  const clipboardRevision = useRef(0);
+  const translationCounter = useRef(0);
+  const translationRequest = useRef<{
+    id: number;
+    text: string;
+    language: Language;
+  } | null>(null);
   const holdToTalk = useRef<HoldToTalk | null>(null);
   const stopOnStart = useRef(false);
   const actions = useRef({
@@ -128,11 +135,7 @@ export default function App() {
   });
   const busy = ["starting", "recording", "processing"].includes(status);
   const connected = !["disconnected", "connecting"].includes(status);
-  const output = result
-    ? original
-      ? result.text
-      : result.translation || result.text
-    : partial;
+  const output = result ? resultText(result, action) : partial;
 
   function changeStatus(value: Status) {
     state.current = value;
@@ -158,6 +161,7 @@ export default function App() {
     currentRun.current++;
     releaseMic();
     cancelCopy();
+    translationRequest.current = null;
     const socket = ws.current;
     ws.current = null;
     socket?.close();
@@ -270,22 +274,61 @@ export default function App() {
         setStage(
           message.stage === "translating" ? "Translating…" : "Transcribing…",
         );
+      } else if (
+        message.type === "translated" ||
+        message.type === "translation-error"
+      ) {
+        const request = translationRequest.current;
+        if (!request || request.id !== message.id) return;
+        translationRequest.current = null;
+        changeStatus("ready");
+        setStage("");
+        if (
+          message.type === "translated" &&
+          typeof message.translation === "string"
+        ) {
+          setResult((previous) =>
+            previous &&
+            previous.text === request.text &&
+            previous.language === request.language
+              ? {
+                  ...previous,
+                  translation: message.translation,
+                  translationSource: request.text,
+                }
+              : previous,
+          );
+          setAnnouncement(
+            "Translation ready. Tap Copy to update the clipboard.",
+          );
+        } else {
+          setAction("transcribe");
+          showError(
+            message.message || "Translation failed. Your transcript is kept.",
+          );
+        }
       } else if (message.type === "transcript")
         setResult({ text: message.text, language: message.language });
       else if (message.type === "result") {
-        setResult(message);
+        setResult(capturedResult(message));
         setPartial("");
-        setOriginal(false);
         changeStatus("ready");
         setStage("");
         const text = message.translation || message.text;
         const prepared = autoCopy.current || prepareAutoCopy();
-        autoCopy.current = null;
+        autoCopy.current = prepared;
         const run = currentRun.current;
+        const revision = clipboardRevision.current;
         if (text) {
           setCopyState("copying");
           void prepared.finish(text).then((copied) => {
-            if (!mounted.current || currentRun.current !== run) return;
+            if (autoCopy.current === prepared) autoCopy.current = null;
+            if (
+              !mounted.current ||
+              currentRun.current !== run ||
+              clipboardRevision.current !== revision
+            )
+              return;
             setCopyState(copied ? "copied" : "manual");
             setAnnouncement(copied ? "Text copied." : "Text ready. Tap Copy.");
           });
@@ -300,6 +343,7 @@ export default function App() {
         changeStatus("ready");
         setStage("");
       } else if (message.type === "error") {
+        translationRequest.current = null;
         currentRun.current++;
         releaseMic();
         cancelCopy();
@@ -321,6 +365,7 @@ export default function App() {
       currentRun.current++;
       releaseMic();
       cancelCopy();
+      translationRequest.current = null;
       started.current?.reject(new Error("Connection closed."));
       started.current = null;
       ws.current = null;
@@ -351,7 +396,7 @@ export default function App() {
     setResult(null);
     setPartial("");
     setSeconds(0);
-    setOriginal(false);
+    clipboardRevision.current++;
     setCopyState("idle");
     cancelCopy();
     try {
@@ -577,13 +622,54 @@ export default function App() {
       previous?.focus();
     };
   }, [settings]);
+  function needsCopy() {
+    clipboardRevision.current++;
+    setCopyState("manual");
+  }
+  function chooseAction(next: Action) {
+    if (busy) return;
+    setAction(next);
+    if (!result) return;
+    if (next !== action) needsCopy();
+    if (next !== "translate" || hasCurrentTranslation(result)) return;
+    if (!result.text.trim() || result.text.length > 12000) {
+      setAction("transcribe");
+      showError("Enter a transcript of 1–12,000 characters to translate.");
+      return;
+    }
+    if (
+      state.current !== "ready" ||
+      ws.current?.readyState !== WebSocket.OPEN ||
+      !translationReady
+    ) {
+      setAction("transcribe");
+      showError(
+        "Connect your PC with its translation model ready, then tap Translation.",
+      );
+      return;
+    }
+    const request = {
+      id: ++translationCounter.current,
+      text: result.text,
+      language: result.language,
+    };
+    translationRequest.current = request;
+    setError("");
+    changeStatus("processing");
+    setStage("Translating…");
+    ws.current.send(JSON.stringify({ type: "translate", ...request }));
+  }
   async function copy() {
     if (!output) return;
+    cancelCopy();
+    const revision = ++clipboardRevision.current;
     try {
       await navigator.clipboard.writeText(output);
+      if (clipboardRevision.current !== revision) return;
       setCopyState("copied");
       setAnnouncement("Text copied.");
     } catch {
+      if (clipboardRevision.current !== revision) return;
       setCopyState("manual");
       showError("Select the text to copy it manually.");
     }
@@ -646,16 +732,19 @@ export default function App() {
           <button
             aria-pressed={action === "transcribe"}
             disabled={busy}
-            onClick={() => setAction("transcribe")}
+            onClick={() => chooseAction("transcribe")}
           >
             Transcript
           </button>
           <button
             aria-pressed={action === "translate"}
             disabled={busy}
-            onClick={() => setAction("translate")}
+            onClick={() => chooseAction("translate")}
           >
-            Translation <small>{language === "th" ? "→ EN" : "→ TH"}</small>
+            Translation{" "}
+            <small>
+              {(result?.language || language) === "th" ? "→ EN" : "→ TH"}
+            </small>
           </button>
         </div>
       </section>
@@ -669,21 +758,15 @@ export default function App() {
       )}
       <section className="result-panel" aria-label="Result">
         <div className="result-toolbar">
-          {result?.translation ? (
-            <button
-              className="text-toggle"
-              onClick={() => {
-                setOriginal(!original);
-                setCopyState("idle");
-              }}
-            >
-              {original ? "Original" : "Translation"}
-            </button>
-          ) : (
-            <span className="result-label">
-              {status === "recording" ? "Listening…" : "Text"}
-            </span>
-          )}
+          <span className="result-label">
+            {status === "recording"
+              ? "Listening…"
+              : result
+                ? action === "translate" && hasCurrentTranslation(result)
+                  ? "Translation"
+                  : "Transcript"
+                : "Text"}
+          </span>
           <span
             className={`copy-status ${copyState === "manual" ? "needs-copy" : ""}`}
             role="status"
@@ -699,7 +782,7 @@ export default function App() {
           <button
             className="icon-button"
             onClick={() => void copy()}
-            disabled={!output}
+            disabled={!output || busy}
             aria-label="Copy text"
           >
             {copyState === "copied" ? <Check size={18} /> : <Copy size={18} />}
@@ -710,6 +793,8 @@ export default function App() {
             aria-label="Clear text"
             onClick={() => {
               currentRun.current++;
+              clipboardRevision.current++;
+              cancelCopy();
               setResult(null);
               setPartial("");
               setCopyState("idle");
@@ -721,8 +806,14 @@ export default function App() {
         <textarea
           className="result-text"
           aria-label="Recognized text"
-          readOnly
+          readOnly={!result || busy}
           value={output}
+          maxLength={12000}
+          onChange={(event) => {
+            if (!result || busy) return;
+            setResult(editResult(result, action, event.target.value));
+            needsCopy();
+          }}
           placeholder="Your text appears here…"
         />
       </section>
