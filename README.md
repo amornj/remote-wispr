@@ -10,7 +10,11 @@ The initial recording result is copied automatically. After capture, edit the te
 
 The initial clipboard request starts during the Stop tap or shortcut release, allowing Safari to receive the result asynchronously. If the browser blocks clipboard access, the result stays visible and **Copy** remains available. The main screen fits the phone viewport; long results scroll inside the text area.
 
-Recordings are limited to two minutes. Keep the page open and the PC awake. Backgrounding the page stops microphone recording. Audio and transcripts are not saved by the gateway. Current results remain in browser memory until cleared, reloaded, or closed. The endpoint and a signed device credential are remembered in browser local storage. Reopening the app reconnects automatically without entering the gateway token again. The gateway token is never sent to Vercel.
+Tap **Save** beside the copy status to keep the currently displayed text, including edits, as a note on this device. Open **Review** using the notebook icon before the connection indicator. Notes are grouped by the device's local date, newest first. Select individual notes or **Select all**, then use **Copy selected**, **Copy all**, **Delete selected**, or **Delete all**. Deletion offers **Undo** while Review stays open. Review and copying saved notes work without a PC connection. Saving does not change the clipboard.
+
+Saved notes stay in this browser's local storage across closures and are not synced between devices. Clearing the site's browser data removes its notes. Storage failures are reported without overwriting existing saved notes.
+
+Recordings are limited to two minutes. Keep the page open and the PC awake. Backgrounding the page stops microphone recording. Audio and transcripts are not saved by the gateway. Unsaved results remain in browser memory until cleared, reloaded, or closed. The endpoint and a signed device credential are remembered in browser local storage. Reopening the app reconnects automatically without entering the gateway token again. The gateway token is never sent to Vercel.
 
 ## Requirements
 

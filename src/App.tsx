@@ -5,12 +5,16 @@ import {
   Copy,
   LoaderCircle,
   Mic,
+  NotebookText,
+  Save,
   Settings2,
   Square,
   Trash2,
   X,
 } from "lucide-react";
 import { captureAudio, type Microphone } from "./audio";
+import ReviewNotes from "./ReviewNotes";
+import { loadNotes, saveNote } from "./notes.mjs";
 import { normalizePairingKey } from "./pairing-key.mjs";
 import {
   loadConnection,
@@ -93,6 +97,11 @@ export default function App() {
   );
   const [status, setStatus] = useState<Status>("disconnected");
   const [settings, setSettings] = useState(false);
+  const [review, setReview] = useState(false);
+  const [savedRecord, setSavedRecord] = useState<{
+    id: string;
+    fingerprint: string;
+  } | null>(null);
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
   const [result, setResult] = useState<EditableResult | null>(null);
@@ -136,6 +145,15 @@ export default function App() {
   const busy = ["starting", "recording", "processing"].includes(status);
   const connected = !["disconnected", "connecting"].includes(status);
   const output = result ? resultText(result, action) : partial;
+  const noteKind =
+    action === "translate" && hasCurrentTranslation(result)
+      ? "translation"
+      : "transcript";
+  const noteFingerprint = result
+    ? JSON.stringify([output, noteKind, result.language])
+    : "";
+  const recordSaved =
+    !!savedRecord && savedRecord.fingerprint === noteFingerprint;
 
   function changeStatus(value: Status) {
     state.current = value;
@@ -386,6 +404,7 @@ export default function App() {
     };
   }
   async function record(spokenLanguage: Language = language) {
+    if (review) return;
     if (state.current !== "ready" || ws.current?.readyState !== WebSocket.OPEN)
       return;
     const run = ++currentRun.current,
@@ -394,6 +413,7 @@ export default function App() {
     setLanguage(spokenLanguage);
     setError("");
     setResult(null);
+    setSavedRecord(null);
     setPartial("");
     setSeconds(0);
     clipboardRevision.current++;
@@ -568,7 +588,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [status]);
   useEffect(() => {
-    if (settings) return;
+    if (settings || review) return;
     const controller = createHoldToTalk({
       getStatus: () => state.current,
       start: (spoken) => {
@@ -593,7 +613,7 @@ export default function App() {
       window.removeEventListener("keyup", controller.up);
       window.removeEventListener("blur", blur);
     };
-  }, [settings]);
+  }, [settings, review]);
   useEffect(() => {
     if (!settings) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -622,6 +642,46 @@ export default function App() {
       previous?.focus();
     };
   }, [settings]);
+  function saveRecord() {
+    if (!result || busy || !output.trim() || recordSaved) return;
+    try {
+      const noteLanguage =
+        noteKind === "translation"
+          ? result.language === "th"
+            ? "en"
+            : "th"
+          : result.language;
+      const note = saveNote(storage("localStorage"), {
+        text: output,
+        language: noteLanguage,
+        kind: noteKind,
+      });
+      setSavedRecord({ id: note.id, fingerprint: noteFingerprint });
+      setAnnouncement("Record saved on this device.");
+    } catch (e) {
+      showError((e as Error).message);
+    }
+  }
+  function closeReview() {
+    setReview(false);
+    if (savedRecord) {
+      try {
+        if (
+          !loadNotes(storage("localStorage")).some(
+            (note) => note.id === savedRecord.id,
+          )
+        )
+          setSavedRecord(null);
+      } catch {
+        /* Saving will surface a storage error if needed. */
+      }
+    }
+  }
+  function cancelAutoCopyForReview() {
+    clipboardRevision.current++;
+    cancelCopy();
+    setCopyState("manual");
+  }
   function needsCopy() {
     clipboardRevision.current++;
     setCopyState("manual");
@@ -697,191 +757,236 @@ export default function App() {
           <AudioLines size={22} />
           <span>Remote Wispr</span>
         </div>
-        <button
-          className="connection-button"
-          onClick={() => {
-            setError("");
-            setSettings(true);
-          }}
-          disabled={busy}
-          aria-label={`Connection settings: ${statusText}`}
-        >
-          <span className={`status-dot ${connected ? "online" : ""}`} />
-          <span>{statusText}</span>
-          <Settings2 size={17} />
-        </button>
-      </header>
-      <section className="controls" aria-label="Recording options">
-        <div className="segmented" role="group" aria-label="Spoken language">
+        <div className="header-actions">
           <button
-            aria-pressed={language === "th"}
+            className="icon-button review-nav"
+            aria-label="Review saved notes"
+            title="Review"
+            aria-pressed={review}
             disabled={busy}
-            onClick={() => setLanguage("th")}
+            onClick={() => (review ? closeReview() : setReview(true))}
           >
-            <span lang="th">ก</span> Speak Thai
+            <NotebookText size={20} />
           </button>
           <button
-            aria-pressed={language === "en"}
-            disabled={busy}
-            onClick={() => setLanguage("en")}
-          >
-            <span>Aa</span> Speak English
-          </button>
-        </div>
-        <div className="segmented" role="group" aria-label="Output mode">
-          <button
-            aria-pressed={action === "transcribe"}
-            disabled={busy}
-            onClick={() => chooseAction("transcribe")}
-          >
-            Transcript
-          </button>
-          <button
-            aria-pressed={action === "translate"}
-            disabled={busy}
-            onClick={() => chooseAction("translate")}
-          >
-            Translation{" "}
-            <small>
-              {(result?.language || language) === "th" ? "→ EN" : "→ TH"}
-            </small>
-          </button>
-        </div>
-      </section>
-      {error && !settings && (
-        <div className="error-banner" role="alert">
-          <span>{error}</span>
-          <button aria-label="Dismiss error" onClick={() => setError("")}>
-            <X size={16} />
-          </button>
-        </div>
-      )}
-      <section className="result-panel" aria-label="Result">
-        <div className="result-toolbar">
-          <span className="result-label">
-            {status === "recording"
-              ? "Listening…"
-              : result
-                ? action === "translate" && hasCurrentTranslation(result)
-                  ? "Translation"
-                  : "Transcript"
-                : "Text"}
-          </span>
-          <span
-            className={`copy-status ${copyState === "manual" ? "needs-copy" : ""}`}
-            role="status"
-          >
-            {copyState === "copied"
-              ? "Copied"
-              : copyState === "manual"
-                ? "Tap Copy"
-                : copyState === "copying"
-                  ? "Copying…"
-                  : "Auto-copy on"}
-          </span>
-          <button
-            className="icon-button"
-            onClick={() => void copy()}
-            disabled={!output || busy}
-            aria-label="Copy text"
-          >
-            {copyState === "copied" ? <Check size={18} /> : <Copy size={18} />}
-          </button>
-          <button
-            className="icon-button"
-            disabled={!output || busy}
-            aria-label="Clear text"
+            className="connection-button"
             onClick={() => {
-              currentRun.current++;
-              clipboardRevision.current++;
-              cancelCopy();
-              setResult(null);
-              setPartial("");
-              setCopyState("idle");
+              setError("");
+              setSettings(true);
             }}
+            disabled={busy}
+            aria-label={`Connection settings: ${statusText}`}
           >
-            <Trash2 size={17} />
+            <span className={`status-dot ${connected ? "online" : ""}`} />
+            <span>{statusText}</span>
+            <Settings2 size={17} />
           </button>
         </div>
-        <textarea
-          className="result-text"
-          aria-label="Recognized text"
-          readOnly={!result || busy}
-          value={output}
-          maxLength={12000}
-          onChange={(event) => {
-            if (!result || busy) return;
-            setResult(editResult(result, action, event.target.value));
-            needsCopy();
-          }}
-          placeholder="Your text appears here…"
+      </header>
+      {review ? (
+        <ReviewNotes
+          store={storage("localStorage")}
+          onBack={closeReview}
+          cancelAutoCopy={cancelAutoCopyForReview}
         />
-      </section>
-      <section
-        className={`recorder ${status === "recording" ? "active" : ""}`}
-        aria-label="Microphone"
-      >
-        <div className="recording-detail">
-          {status === "recording" ? (
-            <>
-              <span className="record-dot" />
-              {clock(seconds)}
-              <span className="level-meter">
-                <i
-                  style={{
-                    width: `${Math.max(5, Math.min(100, level * 250))}%`,
-                  }}
-                />
+      ) : (
+        <>
+          <section className="controls" aria-label="Recording options">
+            <div
+              className="segmented"
+              role="group"
+              aria-label="Spoken language"
+            >
+              <button
+                aria-pressed={language === "th"}
+                disabled={busy}
+                onClick={() => setLanguage("th")}
+              >
+                <span lang="th">ก</span> Speak Thai
+              </button>
+              <button
+                aria-pressed={language === "en"}
+                disabled={busy}
+                onClick={() => setLanguage("en")}
+              >
+                <span>Aa</span> Speak English
+              </button>
+            </div>
+            <div className="segmented" role="group" aria-label="Output mode">
+              <button
+                aria-pressed={action === "transcribe"}
+                disabled={busy}
+                onClick={() => chooseAction("transcribe")}
+              >
+                Transcript
+              </button>
+              <button
+                aria-pressed={action === "translate"}
+                disabled={busy}
+                onClick={() => chooseAction("translate")}
+              >
+                Translation{" "}
+                <small>
+                  {(result?.language || language) === "th" ? "→ EN" : "→ TH"}
+                </small>
+              </button>
+            </div>
+          </section>
+          {error && !settings && (
+            <div className="error-banner" role="alert">
+              <span>{error}</span>
+              <button aria-label="Dismiss error" onClick={() => setError("")}>
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          <section className="result-panel" aria-label="Result">
+            <div className="result-toolbar">
+              <span className="result-label">
+                {status === "recording"
+                  ? "Listening…"
+                  : result
+                    ? action === "translate" && hasCurrentTranslation(result)
+                      ? "Translation"
+                      : "Transcript"
+                    : "Text"}
               </span>
-            </>
-          ) : status === "processing" ? (
-            stage
-          ) : status === "starting" ? (
-            "Starting…"
-          ) : (
-            ""
-          )}
-        </div>
-        <button
-          className="mic-button"
-          aria-label={micLabel}
-          aria-pressed={status === "recording"}
-          disabled={
-            status === "starting" ||
-            status === "processing" ||
-            status === "connecting" ||
-            (action === "translate" && connected && !translationReady)
-          }
-          onClick={() => {
-            if (status === "recording") void stop();
-            else if (status === "ready") void record();
-            else if (saved.current.credential)
-              connect(saved.current.endpoint, saved.current.credential);
-            else setSettings(true);
-          }}
-        >
-          {status === "recording" ? (
-            <Square size={28} fill="currentColor" />
-          ) : status === "starting" ||
-            status === "processing" ||
-            status === "connecting" ? (
-            <LoaderCircle className="spin" size={31} />
-          ) : (
-            <Mic size={31} />
-          )}
-        </button>
-        <div className="recording-detail right">
-          {busy && (
-            <button className="cancel-button" onClick={() => cancel()}>
-              Cancel
+              <button
+                className="save-record"
+                onClick={saveRecord}
+                disabled={!result || !output.trim() || busy || recordSaved}
+                aria-label={recordSaved ? "Record saved" : "Save record"}
+                title={
+                  recordSaved
+                    ? "Saved on this device"
+                    : "Save record on this device"
+                }
+              >
+                {recordSaved ? <Check size={16} /> : <Save size={16} />}
+                <span>{recordSaved ? "Saved" : "Save"}</span>
+              </button>
+              <span
+                className={`copy-status ${copyState === "manual" ? "needs-copy" : ""}`}
+                role="status"
+              >
+                {copyState === "copied"
+                  ? "Copied"
+                  : copyState === "manual"
+                    ? "Tap Copy"
+                    : copyState === "copying"
+                      ? "Copying…"
+                      : "Auto-copy on"}
+              </span>
+              <button
+                className="icon-button"
+                onClick={() => void copy()}
+                disabled={!output || busy}
+                aria-label="Copy text"
+              >
+                {copyState === "copied" ? (
+                  <Check size={18} />
+                ) : (
+                  <Copy size={18} />
+                )}
+              </button>
+              <button
+                className="icon-button"
+                disabled={!output || busy}
+                aria-label="Clear text"
+                onClick={() => {
+                  currentRun.current++;
+                  clipboardRevision.current++;
+                  cancelCopy();
+                  setResult(null);
+                  setSavedRecord(null);
+                  setPartial("");
+                  setCopyState("idle");
+                }}
+              >
+                <Trash2 size={17} />
+              </button>
+            </div>
+            <textarea
+              className="result-text"
+              aria-label="Recognized text"
+              readOnly={!result || busy}
+              value={output}
+              maxLength={12000}
+              onChange={(event) => {
+                if (!result || busy) return;
+                setResult(editResult(result, action, event.target.value));
+                needsCopy();
+              }}
+              placeholder="Your text appears here…"
+            />
+          </section>
+          <section
+            className={`recorder ${status === "recording" ? "active" : ""}`}
+            aria-label="Microphone"
+          >
+            <div className="recording-detail">
+              {status === "recording" ? (
+                <>
+                  <span className="record-dot" />
+                  {clock(seconds)}
+                  <span className="level-meter">
+                    <i
+                      style={{
+                        width: `${Math.max(5, Math.min(100, level * 250))}%`,
+                      }}
+                    />
+                  </span>
+                </>
+              ) : status === "processing" ? (
+                stage
+              ) : status === "starting" ? (
+                "Starting…"
+              ) : (
+                ""
+              )}
+            </div>
+            <button
+              className="mic-button"
+              aria-label={micLabel}
+              aria-pressed={status === "recording"}
+              disabled={
+                status === "starting" ||
+                status === "processing" ||
+                status === "connecting" ||
+                (action === "translate" && connected && !translationReady)
+              }
+              onClick={() => {
+                if (status === "recording") void stop();
+                else if (status === "ready") void record();
+                else if (saved.current.credential)
+                  connect(saved.current.endpoint, saved.current.credential);
+                else setSettings(true);
+              }}
+            >
+              {status === "recording" ? (
+                <Square size={28} fill="currentColor" />
+              ) : status === "starting" ||
+                status === "processing" ||
+                status === "connecting" ? (
+                <LoaderCircle className="spin" size={31} />
+              ) : (
+                <Mic size={31} />
+              )}
             </button>
-          )}
-        </div>
-        <p className="desktop-shortcuts">
-          Hold <kbd>Right Alt</kbd> Thai <span>·</span> <kbd>Right Ctrl</kbd>{" "}
-          English
-        </p>
-      </section>
+            <div className="recording-detail right">
+              {busy && (
+                <button className="cancel-button" onClick={() => cancel()}>
+                  Cancel
+                </button>
+              )}
+            </div>
+            <p className="desktop-shortcuts">
+              Hold <kbd>Right Alt</kbd> Thai <span>·</span>{" "}
+              <kbd>Right Ctrl</kbd> English
+            </p>
+          </section>
+        </>
+      )}
       <span className="sr-only" aria-live="polite">
         {announcement}
       </span>
